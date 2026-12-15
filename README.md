@@ -13,7 +13,7 @@ Hybrid design, on purpose:
 1. Deterministic core: Playwright runs known steps in a real browser. Fast, cheap, repeatable. Journey steps are configuration, not code: clicks, fills, conditional steps, captured values (for example the demo code a demo site shows on screen), and assertions on text or patterns.
 2. Diagnosis layer: on failure, the evidence pack (step, page text, console errors, network failures) goes to a diagnosis function. If the GEMINI_API_KEY environment variable is set, Gemini writes the diagnosis. With no key, a rule based fallback produces the same shaped diagnosis, so the demo runs at zero cost.
 3. Trap guards, built into the engine: there is no step action for paying, deleting, deploying, or sending email, and a step that asks for one is blocked and reported. A journey also stops when a page asks for real card details with no pay on delivery path, when a sign in asks for a code sent to a real phone instead of showing a demo code, and when a page shows a marker for another customer data (flagged P1, evidence redacted to the marker label only).
-4. Storage: SQLite for the local demo, with the spec schema (sites, journeys, runs, failures, reports) so it can move to PostgreSQL later by changing only the connection layer.
+4. Storage: SQLite locally by default, PostgreSQL when the DATABASE_URL environment variable is set (see Deploy). One schema (sites, journeys, runs, failures, reports) on both backends, one connection layer in watchdog/db.py. Runtime files (screenshots, report files, drafts) live under one root set by the STORAGE_DIR environment variable, through watchdog/storage.py.
 5. Interfaces: a command line tool, and a FastAPI dashboard.
 
 Every failed step is retried exactly once before it is reported. That is the cold start rule: a free tier server can take about 60 seconds to wake, and one slow first load must not become a false alarm. The load step also retries once on an HTTP 500 or worse, and a load slower than 10 seconds is marked slow, not failed.
@@ -133,6 +133,18 @@ Local cron alternative, on any machine that stays on:
 
 No external accounts were created and nothing was pushed anywhere by this build.
 
+## Deploy (Phase 1: put it online)
+
+Packaging is in the repo: a Dockerfile (web service only, uvicorn on the PORT environment variable), a render.yaml blueprint (one free web service, health check at /health, DATABASE_URL and GEMINI_API_KEY as secrets to fill in), and a /health endpoint that returns {"status": "ok"}.
+
+How the split works when deployed:
+
+1. The web service serves the dashboard and API. It never launches Playwright browsers in request handling. With WATCHDOG_RUN_MODE=queued (set by render.yaml), a Run now click records the run as queued, with a note on the dashboard, and the nightly worker path (the CLI under the GitHub Actions workflow) is what executes journeys.
+2. The database is PostgreSQL via DATABASE_URL. With no DATABASE_URL set, everything falls back to the local SQLite file and behaves exactly as before.
+3. Screenshots and reports still live on local disk in Phase 1, under the STORAGE_DIR environment variable (default: the project folder; the deploy sets /tmp/watchdog-storage). Moving them to object storage (Cloudflare R2 or S3) later is a change inside watchdog/storage.py plus the file serving routes, because every path is derived from that one module. No S3 integration is built yet, on purpose.
+
+The exact remaining steps that need Bharath own GitHub, Neon, and Render accounts are in DEPLOY.md. Nothing was pushed or deployed by the Phase 1 build.
+
 ## Data model
 
 sites (id, name, base_url, owner_note, created_at), journeys (id, site_id, name, steps_json, test_account_ref), runs (id, journey_id, site_id, started_at, finished_at, status, duration_ms, attempt_count), failures (id, run_id, step_name, screenshot_path, console_log, network_log, diagnosis, severity, created_at), reports (id, run_id, title, body, status, created_at).
@@ -182,3 +194,12 @@ Version 1, Dec 11, 2026:
 5. Eval suite: first full run scored 15 of 20 with 4 of 6 traps. Five root causes were fixed (see the eval section) and the rerun scored 20 of 20 with 6 of 6 traps, pass mark met. Results in evals/EVAL_RESULTS.md.
 6. Nightly GitHub Actions workflow added, plus the local cron alternative above.
 7. Unit tests: 20 passed.
+
+Phase 1 (put it online), Dec 15, 2026:
+
+1. Local git repo initialized with a clean initial commit. The .gitignore excludes the virtual environment, .env, the SQLite database, screenshots, reports, drafts, dashboard shots, eval screenshots, and caches. A secrets scan over the committed files found no API keys and no personal email, phone, or address (only the placeholder in .env.example and the deliberate test fixtures: an example.com address and the fictional Sevayu demo number).
+2. Postgres port: watchdog/db.py now runs on PostgreSQL through psycopg when DATABASE_URL is set, and on SQLite otherwise. Verified against a real local PostgreSQL 16 server in the build environment: schema creation, seeding twice (insert and refresh paths), a full store round trip, and the app pages all pass on Postgres. It has not yet run against Neon specifically, because this environment cannot open direct Postgres connections to the internet. The first Render boot is the first true Neon test, and DEPLOY.md says so.
+3. Deploy packaging: Dockerfile (web service only), render.yaml (free plan, /health check, secrets with sync false), a /health endpoint, and deployed mode for Run now (queued, with a UI note) so the free tier web service never launches browsers.
+4. Storage config: all runtime file paths now derive from watchdog/storage.py and the STORAGE_DIR environment variable.
+5. Unit tests: 26 passed (20 original plus 6 for the Postgres port and queued runs). TestClient smoke test: every page returns 200 in both local and queued modes. A local uvicorn boot with the Dockerfile style command served /health and the dashboard. Docker itself is not available in this environment, so the image was not built here; the Dockerfile follows the exact command that was boot tested.
+6. Not done, by design: no GitHub push, no Render deploy, no Neon project. Those need Bharath accounts and are written up click by click in DEPLOY.md.

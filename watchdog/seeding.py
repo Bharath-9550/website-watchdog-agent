@@ -17,9 +17,7 @@ def _ensure_journey(store, site_id, journey):
     if existing:
         current = {"steps": existing[0]["steps"], "config": existing[0].get("config") or {}}
         if current != payload:
-            store.conn.execute("UPDATE journeys SET steps_json = ? WHERE id = ?",
-                               (json.dumps(payload), existing[0]["id"]))
-            store.conn.commit()
+            store.update_journey_steps(existing[0]["id"], payload)
         return existing[0]["id"], False
     journey_id = store.add_journey(site_id, journey["name"], payload,
                                    journey.get("test_account_ref", ""))

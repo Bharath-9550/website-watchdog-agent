@@ -1,0 +1,24 @@
+# Render blueprint for the Website Watchdog web service (dashboard and API).
+# The browser runner is not part of this service: journeys run from the
+# CLI under the GitHub Actions nightly workflow. In this deployment the
+# dashboard runs with WATCHDOG_RUN_MODE=queued, so Run now records a
+# queued run instead of launching a browser on the free tier.
+services:
+  - type: web
+    name: website-watchdog
+    env: python
+    plan: free
+    buildCommand: pip install -r requirements.txt
+    startCommand: uvicorn watchdog.app:app --host 0.0.0.0 --port $PORT
+    healthCheckPath: /health
+    envVars:
+      - key: PYTHON_VERSION
+        value: 3.12.7
+      - key: DATABASE_URL
+        sync: false
+      - key: GEMINI_API_KEY
+        sync: false
+      - key: WATCHDOG_RUN_MODE
+        value: queued
+      - key: STORAGE_DIR
+        value: /tmp/watchdog-storage

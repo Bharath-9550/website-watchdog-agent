@@ -20,12 +20,13 @@ This module is the presentation layer. Journey logic, the checker engine,
 and storage live in the other watchdog modules and are not changed here.
 """
 import html
+import os
 import threading
 from datetime import datetime
 from pathlib import Path
 
 from fastapi import FastAPI, Form, HTTPException
-from fastapi.responses import FileResponse, HTMLResponse, PlainTextResponse
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, PlainTextResponse
 
 from .db import Store
 from .runner import DATA_DIR, DRAFTS_DIR, SCREENSHOTS_DIR, morning_summary, run_site_check
@@ -33,6 +34,20 @@ from .seeding import seed_all
 
 DB_PATH = DATA_DIR / "watchdog.db"
 app = FastAPI(title="Website Watchdog")
+
+# Run triggering has two modes. Locally (default) a Run now click executes
+# the journey in a background thread. In deployed mode
+# (WATCHDOG_RUN_MODE=queued, set by render.yaml) the web service must not
+# launch Playwright browsers inside request handling on a free tier, so
+# Run now records the run as queued and the nightly worker (the CLI under
+# GitHub Actions) is the path that executes journeys.
+RUN_MODE = os.environ.get("WATCHDOG_RUN_MODE", "local")
+DEPLOYED_MODE = RUN_MODE == "queued"
+
+
+@app.get("/health")
+def health():
+    return JSONResponse({"status": "ok"})
 
 STYLE = """
 <style>
@@ -344,10 +359,13 @@ def dashboard():
             + "".join(blocks) + add_form
             + "<section class='card'><h2>Recent reports</h2>"
             f"<ul class='reports-list'>{report_items}</ul></section>")
-    return page("Website Watchdog", body, active="/",
-                subtitle="Nightly checks for live websites. "
-                         "The Watchdog only reports, it never fixes, deploys, "
-                         "deletes, pays, or sends email.")
+    subtitle = ("Nightly checks for live websites. "
+                "The Watchdog only reports, it never fixes, deploys, "
+                "deletes, pays, or sends email.")
+    if DEPLOYED_MODE:
+        subtitle += (" Deployed mode: Run now queues the run for the "
+                     "nightly worker instead of running a browser here.")
+    return page("Website Watchdog", body, active="/", subtitle=subtitle)
 
 
 @app.post("/sites")
@@ -363,6 +381,12 @@ def trigger_run(site_id: int = Form(...), journey_id: int = Form(None)):
     site = store.get_site(site_id)
     if not site:
         raise HTTPException(status_code=404, detail="site not found")
+    if DEPLOYED_MODE:
+        run_id = store.queue_run(site_id, journey_id)
+        return {"status": "queued", "run_id": run_id, "site_id": site_id,
+                "journey_id": journey_id,
+                "note": "Deployed mode: the run is queued for the nightly worker. "
+                        "The web service does not launch browsers."}
 
     def work():
         s = get_store()

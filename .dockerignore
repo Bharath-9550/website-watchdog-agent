@@ -1,0 +1,12 @@
+.venv/
+.git/
+.env
+__pycache__/
+.pytest_cache/
+data/*.db
+screenshots/
+reports/
+drafts/
+dashboard-shots/
+dashboard-shots-v2/
+evals/screenshots/

@@ -4,3 +4,4 @@ uvicorn
 pytest
 httpx
 python-multipart
+psycopg[binary]

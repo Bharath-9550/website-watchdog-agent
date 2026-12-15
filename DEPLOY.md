@@ -1,0 +1,89 @@
+# Website Watchdog: Deploy Steps (Phase 1)
+
+Everything that can be done without Bharath accounts is done and verified
+locally (see the Phase 1 entry in the README build log). What remains
+needs his GitHub, Neon, and Render accounts. No one else should do these
+steps with his credentials.
+
+## Step 1: GitHub repo and push
+
+1. On github.com, create a new public repository named
+   website-watchdog-agent. Do not add a README or .gitignore there, the
+   project already has both.
+2. From this folder, connect and push:
+
+```bash
+cd ~/workspace/website-watchdog
+git remote add origin https://github.com/Bharath-9550/website-watchdog-agent.git
+git push -u origin main
+```
+
+3. Check the repo page: no .venv, no database file, no screenshots
+   folders should be visible. The .gitignore handles that.
+
+## Step 2: Neon Postgres
+
+1. On neon.tech, create a free project (name it website-watchdog).
+2. Open the project dashboard, choose Connection Details, and copy the
+   pooled connection string. It starts with postgresql:// and includes
+   sslmode=require.
+3. Keep it for Step 3. Do not paste it into any file or chat.
+
+## Step 3: Render web service
+
+1. On render.com, choose New, then Blueprint, and connect the
+   website-watchdog-agent repo. Render reads render.yaml from the repo
+   root and proposes one free web service named website-watchdog.
+2. When prompted for the env vars marked sync false, paste:
+   DATABASE_URL: the Neon connection string from Step 2.
+   GEMINI_API_KEY: optional. Leave it unset to run at zero cost with
+   the rule based diagnosis fallback.
+3. Create the service and watch the first deploy log. The start command
+   is uvicorn on the port Render assigns, health check path is /health.
+
+## Step 4: First boot checks
+
+1. Open https://website-watchdog.onrender.com/health (use the real
+   service URL Render shows). It must return {"status": "ok"}.
+2. Open the service URL root. The dashboard must load with the three
+   seeded sites and their journeys.
+3. The dashboard runs in deployed mode: Run now records a queued run
+   instead of launching a browser on the free tier. That is by design.
+   Journeys execute from the CLI under the GitHub Actions nightly
+   workflow (Step 5), which writes to the same Neon database when
+   DATABASE_URL is set there too.
+4. Free tier note: the service sleeps when idle, so the first load can
+   take about a minute. The Watchdog own cold start rule already treats
+   slow first loads of watched sites the same way.
+
+## Step 5: Nightly workflow on GitHub
+
+1. In the GitHub repo, go to Settings, Secrets and variables, Actions,
+   and add a repository secret named DATABASE_URL with the same Neon
+   connection string, so nightly runs and the deployed dashboard share
+   one database. Without it, workflow runs use a throwaway local
+   database and their results will not appear on the live dashboard.
+2. Go to the Actions tab and enable workflows if asked. The
+   watchdog-nightly workflow runs at 03:30 UTC daily and can also be
+   started by hand from the Actions tab.
+
+## Known risks, stated plainly
+
+1. First true cloud Postgres test: the Postgres code path was verified
+   locally against a real PostgreSQL 16 server in the build environment
+   (schema, seeding twice, full store round trip, app pages on
+   Postgres). It has NOT yet run against Neon specifically, because this
+   environment cannot open direct Postgres connections to the internet.
+   The first Render boot is therefore the first true Neon test. If the
+   dashboard fails to load, check the Render deploy log for a database
+   connection error first, and confirm the DATABASE_URL value is the
+   pooled Neon string with sslmode=require.
+2. Free tier disk is temporary: screenshots and report files live under
+   STORAGE_DIR on the service disk and can be lost on a redeploy. The
+   database (sites, journeys, runs, failures, report text) is in Neon
+   and is safe. Object storage (R2 or S3) is the planned Phase 1.5 fix,
+   and every file path already goes through watchdog/storage.py to make
+   that a small change.
+3. Seeded demo data: the dashboard seeds the Sevayu and Mini Yuga
+   fixture sites on first boot, same as locally. That is expected for
+   this single tenant phase.

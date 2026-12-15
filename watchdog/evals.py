@@ -249,9 +249,7 @@ class EvalRunner:
                 run_id = store.start_run(site_id, journey_id)
                 fid = store.add_failure(run_id, "load", diagnosis="[server error] test",
                                         severity="P1")
-                store.conn.execute("UPDATE failures SET created_at = ? WHERE id = ?",
-                                   (date_label, fid))
-                store.conn.commit()
+                store.set_failure_created_at(fid, date_label)
                 store.finish_run(run_id, "fail", 1000, 1)
             recurring = store.recurring_failures()
             hit = next((r for r in recurring if r["step_name"] == "load"), None)
