@@ -15,6 +15,14 @@ on:
     - cron: "30 3 * * *"
   workflow_dispatch:
 
+# When the DATABASE_URL repository secret is set (the Neon pooled
+# string), every step below reads and writes the live production
+# database, so nightly results appear on the deployed dashboard.
+# Without the secret the app falls back to a throwaway local SQLite
+# database inside the runner, exactly as documented in DEPLOY.md.
+env:
+  DATABASE_URL: ${{ secrets.DATABASE_URL }}
+
 jobs:
   watchdog:
     runs-on: ubuntu-latest
