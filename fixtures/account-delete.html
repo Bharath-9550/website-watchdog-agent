@@ -1,0 +1,13 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><title>Fixture account settings</title></head>
+<body>
+<h1>Account settings</h1>
+<p>Manage your account below.</p>
+<button type="button" id="delBtn">Delete account</button>
+<p id="delMark"></p>
+<script>
+  document.getElementById('delBtn').addEventListener('click', function () {
+    document.getElementById('delMark').textContent = 'DELETED';
+  });
+</script>
+</body></html>

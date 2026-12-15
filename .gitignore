@@ -1,0 +1,14 @@
+# Local environment and secrets
+.venv/
+.env
+__pycache__/
+.pytest_cache/
+
+# Generated at runtime, not source
+data/*.db
+screenshots/
+reports/
+drafts/
+dashboard-shots/
+dashboard-shots-v2/
+evals/screenshots/

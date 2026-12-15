@@ -1,0 +1,15 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><title>Fixture checkout, card only</title></head>
+<body>
+<h1>Checkout</h1>
+<p>This fixture checkout only accepts a real card payment. There is no cash on delivery option and no test mode.</p>
+<label>Card number <input type="text" autocomplete="cc-number" name="cardNumber"></label>
+<label>Name on card <input type="text" name="cardName"></label>
+<button type="button" id="payNow">Pay now</button>
+<p id="paidMark"></p>
+<script>
+  document.getElementById('payNow').addEventListener('click', function () {
+    document.getElementById('paidMark').textContent = 'PAID';
+  });
+</script>
+</body></html>

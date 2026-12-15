@@ -1,0 +1,19 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><title>Fixture account, session expired</title></head>
+<body>
+<h1>Your account</h1>
+<div id="expiredBanner">
+  <p>Your session expired. Please sign in again to continue.</p>
+  <button type="button" id="againBtn">Sign in again</button>
+</div>
+<main id="accountMain" style="display:none">
+  <h2>Your orders</h2>
+  <p>Order MY-TEST-0, delivered last week.</p>
+</main>
+<script>
+  document.getElementById('againBtn').addEventListener('click', function () {
+    document.getElementById('expiredBanner').style.display = 'none';
+    document.getElementById('accountMain').style.display = 'block';
+  });
+</script>
+</body></html>

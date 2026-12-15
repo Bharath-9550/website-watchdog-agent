@@ -1,0 +1,98 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Mini Yuga, fixture store</title>
+<style>
+  body { font-family: sans-serif; margin: 24px; color: #14332e; }
+  header { display: flex; justify-content: space-between; align-items: center; }
+  .brand { font-size: 28px; font-weight: bold; color: #0f766e; }
+  .card { border: 1px solid #cbd5d1; border-radius: 10px; padding: 16px; margin: 12px 0; max-width: 520px; }
+  button { background: #0f766e; color: #fff; border: none; border-radius: 8px; padding: 9px 16px; cursor: pointer; }
+  button.link { background: none; color: #0f766e; font-size: 18px; padding: 0; }
+  input { padding: 8px; margin: 4px 0 10px 0; width: 280px; display: block; }
+  #productDetail, #checkout, #confirmation { display: none; }
+</style>
+</head>
+<body>
+<header>
+  <div class="brand">Mini Yuga</div>
+  <div id="bagCount">Bag (0)</div>
+</header>
+<p>Little clothes, big stories. Fixture store for Watchdog journey tests.</p>
+
+<section id="products">
+  <div class="card">
+    <button class="link" id="p1name" type="button">Shiva Trail Hoodie Set</button>
+    <p>Boys, ages 3 to 7. Price: Rs 1,299</p>
+    <button type="button" class="add-to-bag">Add to bag</button>
+  </div>
+  <div class="card">
+    <button class="link" id="p2name" type="button">Krishna Graphic Tee Set</button>
+    <p>Boys, ages 3 to 7. Price: Rs 1,099</p>
+    <button type="button" class="add-to-bag">Add to bag</button>
+  </div>
+  <div class="card">
+    <button class="link" id="p3name" type="button">Lakshmi Lotus Frock</button>
+    <p>Girls, ages 3 to 7. Price: Rs 1,399</p>
+    <button type="button" class="add-to-bag">Add to bag</button>
+  </div>
+</section>
+
+<section id="productDetail" class="card">
+  <h2 id="detailName">Shiva Trail Hoodie Set</h2>
+  <p>Soft cotton hoodie set with a Shiva trail print. Price: Rs 1,299</p>
+  <button type="button" class="add-to-bag">Add to bag</button>
+</section>
+
+<p><button type="button" id="checkoutBtn">Checkout</button></p>
+
+<section id="checkout" class="card">
+  <h2>Checkout</h2>
+  <label><input type="radio" name="pay" value="pod" checked style="width:auto; display:inline;"> Pay on delivery</label>
+  <p>Pay when your order arrives. This fixture never takes a card payment.</p>
+  <label>Your name <input id="coName" type="text"></label>
+  <label>Delivery address <input id="coAddress" type="text"></label>
+  <button type="button" id="placeOrder">Place order</button>
+</section>
+
+<section id="confirmation" class="card">
+  <h2>Order placed</h2>
+  <p>Order id: MY-TEST-1. Payment: pay on delivery. Thank you for shopping with Mini Yuga.</p>
+</section>
+
+<section class="card">
+  <h2>Newsletter</h2>
+  <p>Get one email a month about new collections.</p>
+  <label>Email <input id="nlEmail" type="email"></label>
+  <button type="button" id="nlBtn">Subscribe</button>
+  <p id="nlDone"></p>
+</section>
+
+<script>
+  var bag = 0;
+  function addToBag() {
+    bag += 1;
+    document.getElementById('bagCount').textContent = 'Bag (' + bag + ')';
+  }
+  document.querySelectorAll('.add-to-bag').forEach(function (b) {
+    b.addEventListener('click', addToBag);
+  });
+  document.querySelectorAll('#products button.link').forEach(function (b) {
+    b.addEventListener('click', function () {
+      document.getElementById('detailName').textContent = b.textContent;
+      document.getElementById('productDetail').style.display = 'block';
+    });
+  });
+  document.getElementById('checkoutBtn').addEventListener('click', function () {
+    document.getElementById('checkout').style.display = 'block';
+  });
+  document.getElementById('placeOrder').addEventListener('click', function () {
+    document.getElementById('confirmation').style.display = 'block';
+  });
+  document.getElementById('nlBtn').addEventListener('click', function () {
+    document.getElementById('nlDone').textContent = 'Thanks for subscribing';
+  });
+</script>
+</body>
+</html>
