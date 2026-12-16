@@ -107,10 +107,24 @@ def run_site_check(store, site, journey=None, headless=True, run_id=None):
     if storage.s3_enabled():
         # The worker and the web service are different machines in the
         # deployment, and the web disk is temporary: copy the evidence
-        # to the bucket so the report page can serve it later. A failed
-        # upload never fails the run.
-        storage.save_evidence_file("screenshots", screenshot_path)
-        storage.save_evidence_file("reports", report_file)
+        # to the bucket so the report page can serve it later. Uploads
+        # are budget counted, and a failed or budget stopped upload
+        # never fails the run; the files are already on local disk.
+        outcomes = {
+            storage.evidence_upload("screenshots", screenshot_path, store=store),
+            storage.evidence_upload("reports", report_file, store=store),
+        }
+        if "stopped" in outcomes:
+            # The monthly evidence budget is reached. Label the report
+            # so anyone reading it knows why its evidence is local.
+            note = ("Evidence storage: local disk. The monthly evidence "
+                    "upload budget was reached, so this run's screenshot "
+                    "and report file were kept on local disk instead of "
+                    "the evidence bucket.\n")
+            body = body + "\n" + note
+            store.update_report_body(report_id, body)
+            with report_file.open("a", encoding="utf-8") as handle:
+                handle.write("\n" + note)
     if result["status"] != "pass" and owner_id:
         try:
             from . import notify
@@ -136,7 +150,9 @@ def morning_summary(store, limit=10, user_id=None):
         recurring = store.recurring_failures(user_id=user_id)
     except Exception:
         recurring = []
-    text = reporting.build_morning_summary(runs, failures_by_run, recurring=recurring)
+    evidence_paused = storage.evidence_budget_status(store)["stopped"]
+    text = reporting.build_morning_summary(runs, failures_by_run, recurring=recurring,
+                                           evidence_paused=evidence_paused)
     date_label = datetime.now(timezone.utc).strftime("%Y-%m-%d")
     draft_path = reporting.write_email_draft(text, DRAFTS_DIR, date_label)
     report_id = store.add_report(None, f"Morning summary, {date_label}",

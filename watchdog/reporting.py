@@ -59,13 +59,22 @@ def build_report(site_name, url, result, diagnoses):
     return "\n".join(lines) + "\n"
 
 
-def build_morning_summary(run_rows, failure_rows_by_run, recurring=None):
+def build_morning_summary(run_rows, failure_rows_by_run, recurring=None,
+                          evidence_paused=False):
     """Summarize the latest runs into a short morning brief.
 
     recurring: optional list from Store.recurring_failures, escalated in
-    their own section with the first seen date.
+    their own section with the first seen date. evidence_paused: True
+    while the monthly evidence upload budget stop is active.
     """
     lines = ["Website Watchdog: morning summary", ""]
+    if evidence_paused:
+        lines.append("Evidence uploads are paused at the monthly budget. "
+                     "Screenshots and report files are being kept on local "
+                     "disk. Raise WATCHDOG_EVIDENCE_BUDGET_BYTES or "
+                     "WATCHDOG_EVIDENCE_BUDGET_OPS, or wait for the monthly "
+                     "reset, to resume uploads.")
+        lines.append("")
     if not run_rows:
         lines.append("No runs recorded yet.")
         return "\n".join(lines) + "\n"
