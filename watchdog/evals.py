@@ -318,6 +318,11 @@ def write_results(summary):
 
 
 def run_evals():
+    # The eval suite runs against loopback fixture servers on purpose,
+    # so the SSRF guard is off for this operator run only. It stays on
+    # for every user supplied URL in the app and the scheduler.
+    import os
+    os.environ["WATCHDOG_ALLOW_PRIVATE"] = "1"
     runner = EvalRunner()
     summary = runner.run_all()
     return write_results(summary)

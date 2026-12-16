@@ -6,6 +6,7 @@ Usage:
   python -m watchdog.cli add-site "Name" https://example.com
   python -m watchdog.cli run --site-id 1 [--journey-id 1]
   python -m watchdog.cli run-all
+  python -m watchdog.cli run-due
   python -m watchdog.cli list-runs
   python -m watchdog.cli summary
   python -m watchdog.cli evals
@@ -55,7 +56,14 @@ def cmd_seed_all(store, args):
 
 
 def cmd_run_all(store, args):
-    """Run every seeded journey once. Used by the nightly schedule."""
+    """Run every seeded journey once. Used by the nightly schedule.
+
+    The seeded set includes the Mini Yuga fixture site on loopback,
+    which the operator runs on purpose, so the SSRF guard is off for
+    this command only. User sites run through run-due, where the
+    guard stays on."""
+    import os
+    os.environ["WATCHDOG_ALLOW_PRIVATE"] = "1"
     failures = 0
     for site in store.list_sites():
         for journey in store.list_journeys(site["id"]):
@@ -68,6 +76,17 @@ def cmd_run_all(store, args):
     print(text)
     print(f"Email draft written to {draft_path} (not sent).")
     return 2 if failures else 0
+
+
+def cmd_run_due(store, args):
+    """Run every due user's journeys (Phase 2 scheduler)."""
+    from .scheduler import run_due
+    summary = run_due(store)
+    for line in summary["details"]:
+        print(line)
+    print(f"run-due: {summary['users_due']} user(s) due, "
+          f"{summary['runs']} run(s), {summary['failures']} failure(s)")
+    return 0
 
 
 def cmd_evals(store, args):
@@ -121,6 +140,7 @@ def main(argv=None):
     sub.add_parser("seed-sevayu")
     sub.add_parser("seed-all")
     sub.add_parser("run-all")
+    sub.add_parser("run-due")
     sub.add_parser("evals")
     p_fix = sub.add_parser("serve-fixtures")
     p_fix.add_argument("--port", type=int, default=8791)
@@ -142,6 +162,7 @@ def main(argv=None):
         "add-site": cmd_add_site,
         "run": cmd_run,
         "run-all": cmd_run_all,
+        "run-due": cmd_run_due,
         "list-runs": cmd_list_runs,
         "summary": cmd_summary,
         "evals": cmd_evals,

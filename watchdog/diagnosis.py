@@ -177,11 +177,40 @@ def gemini_diagnosis(evidence, api_key=None, timeout=30):
             "summary": text, "source": "gemini"}
 
 
-def diagnose(evidence):
-    """Best available diagnosis: Gemini when keyed, fallback otherwise."""
-    result = gemini_diagnosis(evidence)
-    if result:
-        return result
+DEFAULT_GEMINI_MONTHLY_CAP = 50
+
+
+def gemini_cap():
+    try:
+        return int(os.environ.get("WATCHDOG_GEMINI_MONTHLY_CAP",
+                                  DEFAULT_GEMINI_MONTHLY_CAP))
+    except ValueError:
+        return DEFAULT_GEMINI_MONTHLY_CAP
+
+
+def diagnose(evidence, store=None, user_id=None):
+    """Best available diagnosis: Gemini when keyed, fallback otherwise.
+
+    When a store and user are given, Gemini calls are counted per user
+    per month and capped (WATCHDOG_GEMINI_MONTHLY_CAP, default 50).
+    At the cap, the rule based fallback answers instead, so a busy
+    account can never run up an unbounded diagnosis bill.
+    """
+    if store is not None and user_id is not None:
+        from datetime import datetime, timezone
+        month = datetime.now(timezone.utc).strftime("%Y-%m")
+        if store.get_gemini_calls(user_id, month) >= gemini_cap():
+            result = fallback_diagnosis(evidence)
+            result["source"] = "rule based fallback (monthly Gemini cap reached)"
+            return result
+        result = gemini_diagnosis(evidence)
+        if result:
+            store.increment_gemini_calls(user_id, month)
+            return result
+    else:
+        result = gemini_diagnosis(evidence)
+        if result:
+            return result
     result = fallback_diagnosis(evidence)
     result["source"] = "rule based fallback"
     return result

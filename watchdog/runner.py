@@ -1,4 +1,6 @@
 """Run orchestration: check, store, diagnose, report, summarize."""
+import json
+import os
 import time
 from datetime import datetime, timezone
 from pathlib import Path
@@ -10,26 +12,84 @@ __all__ = ["DATA_DIR", "DRAFTS_DIR", "REPORTS_DIR", "SCREENSHOTS_DIR",
            "run_site_check", "morning_summary"]
 
 
-def run_site_check(store, site, journey=None, headless=True):
+def _ssrf_blocked_result(store, site, journey, run_id, error):
+    """Record a run that the SSRF guard stopped before any fetch."""
+    step = checker.StepResult(
+        "ssrf_guard", False,
+        f"blocked: {error}. The Watchdog did not fetch this URL.",
+        {"step_name": "ssrf_guard", "page_text": "", "console_errors": [],
+         "network_failures": [], "http_status": None,
+         "error": f"blocked: {error}", "duration_ms": 0})
+    result = {"url": site["base_url"], "status": "fail", "duration_ms": 0,
+              "attempt_count": 1, "steps": [step], "meta": {}}
+    diag = diagnosis.diagnose(step.evidence)
+    store.add_failure(run_id, step.name, diagnosis=f"[{diag.get('category')}] "
+                      f"{diag.get('summary')}", severity=diag.get("severity", "P2"))
+    store.finish_run(run_id, "fail", 0, 1)
+    body = reporting.build_report(site["name"], site["base_url"], result,
+                                  {step.name: diag})
+    report_id = store.add_report(
+        run_id, f"Watchdog report for {site['name']}, run {run_id}", body)
+    return run_id, result, report_id
+
+
+def run_site_check(store, site, journey=None, headless=True, run_id=None):
     """Run one check for a site, optionally with journey steps.
 
     Saves the run, any failures with evidence, and one report.
-    Returns (run_id, result, report_id).
+    Returns (run_id, result, report_id). When run_id is given (the
+    scheduler queues first), that queued row is executed instead of
+    creating a new one.
+
+    Before any fetch, the site URL passes the SSRF guard, unless the
+    operator turned it off for local fixture work with
+    WATCHDOG_ALLOW_PRIVATE=1. A blocked URL is recorded as a failed
+    run with an ssrf_guard step, never fetched.
     """
     for folder in (SCREENSHOTS_DIR, REPORTS_DIR, DRAFTS_DIR):
         folder.mkdir(parents=True, exist_ok=True)
-    run_id = store.start_run(site["id"], journey["id"] if journey else None)
+    if run_id is None:
+        run_id = store.start_run(site["id"], journey["id"] if journey else None)
+    else:
+        store.start_existing_run(run_id)
+    from .security import validate_public_url
+    ok, error = validate_public_url(site["base_url"])
+    if not ok:
+        return _ssrf_blocked_result(store, site, journey, run_id, error)
     stamp = datetime.now(timezone.utc).strftime("%Y%m%d-%H%M%S")
     screenshot_path = SCREENSHOTS_DIR / f"run-{run_id}-{stamp}.png"
     journey_arg = None
     if journey:
         journey_arg = {"steps": journey["steps"], "config": journey.get("config") or {}}
-    result = checker.check_url(site["base_url"], screenshot_path=str(screenshot_path),
-                               journey_steps=journey_arg, headless=headless)
+    cred_env = {}
+    ciphertext = site.get("cred_ciphertext") or ""
+    if ciphertext:
+        from .crypto import decrypt_credential
+        try:
+            creds = json.loads(decrypt_credential(ciphertext) or "{}")
+        except Exception:
+            creds = {}
+        if creds.get("username"):
+            cred_env["WATCHDOG_SITE_USER"] = creds["username"]
+        if creds.get("password"):
+            cred_env["WATCHDOG_SITE_PASS"] = creds["password"]
+    saved_env = {k: os.environ.get(k) for k in cred_env}
+    os.environ.update(cred_env)
+    try:
+        result = checker.check_url(site["base_url"], screenshot_path=str(screenshot_path),
+                                   journey_steps=journey_arg, headless=headless)
+    finally:
+        for key, old in saved_env.items():
+            if old is None:
+                os.environ.pop(key, None)
+            else:
+                os.environ[key] = old
+    owner_id = site.get("user_id")
     diagnoses = {}
     for step in result["steps"]:
         if not step.ok:
-            diag = diagnosis.diagnose(step.evidence or {"step_name": step.name})
+            diag = diagnosis.diagnose(step.evidence or {"step_name": step.name},
+                                      store=store, user_id=owner_id)
             diagnoses[step.name] = diag
             store.add_failure(
                 run_id, step.name,
@@ -44,20 +104,35 @@ def run_site_check(store, site, journey=None, headless=True):
     report_id = store.add_report(run_id, f"Watchdog report for {site['name']}, run {run_id}", body)
     report_file = REPORTS_DIR / f"report-run-{run_id}.md"
     report_file.write_text(body, encoding="utf-8")
+    if result["status"] != "pass" and owner_id:
+        try:
+            from . import notify
+            owner = store.get_user(owner_id)
+            failures = store.list_failures(run_id)
+            if owner and failures:
+                notify.notify_failure(store, owner, site, run_id, failures,
+                                      base_url=os.environ.get("WATCHDOG_BASE_URL", ""))
+        except Exception as exc:
+            print(f"[runner] failure notification skipped: {exc}")
     return run_id, result, report_id
 
 
-def morning_summary(store, limit=10):
-    """Build the morning summary, store it as a report, write an email draft."""
-    runs = store.list_runs(limit=limit)
+def morning_summary(store, limit=10, user_id=None):
+    """Build the morning summary, store it as a report, write an email draft.
+
+    With user_id, the summary covers only that user's runs and the
+    stored report belongs to them. Without it, the legacy single user
+    behavior is unchanged."""
+    runs = store.list_runs(limit=limit, user_id=user_id)
     failures_by_run = {r["id"]: store.list_failures(r["id"]) for r in runs}
     try:
-        recurring = store.recurring_failures()
+        recurring = store.recurring_failures(user_id=user_id)
     except Exception:
         recurring = []
     text = reporting.build_morning_summary(runs, failures_by_run, recurring=recurring)
     date_label = datetime.now(timezone.utc).strftime("%Y-%m-%d")
     draft_path = reporting.write_email_draft(text, DRAFTS_DIR, date_label)
     report_id = store.add_report(None, f"Morning summary, {date_label}",
-                                 text + f"\nEmail draft file: {draft_path}\n")
+                                 text + f"\nEmail draft file: {draft_path}\n",
+                                 user_id=user_id)
     return text, draft_path, report_id
