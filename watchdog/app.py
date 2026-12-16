@@ -25,9 +25,11 @@ import threading
 from datetime import datetime
 from pathlib import Path
 
-from fastapi import FastAPI, Form, HTTPException
-from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, PlainTextResponse
+from fastapi import FastAPI, Form, HTTPException, Request
+from fastapi.responses import (FileResponse, HTMLResponse, JSONResponse,
+                               PlainTextResponse, RedirectResponse, Response)
 
+from . import auth, crypto, notify, onboarding, security
 from .db import Store
 from .runner import DATA_DIR, DRAFTS_DIR, SCREENSHOTS_DIR, morning_summary, run_site_check
 from .seeding import seed_all
@@ -196,6 +198,38 @@ STYLE = """
   .meta { color: var(--muted); font-size: 13.5px; margin-top: 6px; }
   .empty { color: var(--muted); }
 
+  select, textarea {
+    padding: 8px 10px; border: 1px solid var(--line); border-radius: 8px;
+    font-size: 14px; font-family: inherit; background: #fff; color: var(--ink);
+  }
+  textarea { width: 100%; min-height: 90px; }
+  .field { display: flex; flex-direction: column; gap: 4px; font-size: 13px;
+    color: var(--muted); margin-bottom: 12px; }
+  .field input, .field select { margin-right: 0; width: 100%; }
+  .field.check { flex-direction: row; align-items: flex-start; gap: 8px;
+    font-size: 14px; color: var(--ink); }
+  .field.check input { width: auto; margin-top: 3px; }
+  .auth-card { max-width: 460px; margin: 0 auto; }
+  .notice {
+    background: var(--teal-soft); border: 1px solid var(--teal); color: var(--teal-dark);
+    border-radius: 10px; padding: 12px 16px; margin-bottom: 16px; font-size: 14.5px;
+  }
+  .error {
+    background: var(--red-bg); border: 1px solid var(--red); color: var(--red);
+    border-radius: 10px; padding: 12px 16px; margin-bottom: 16px; font-size: 14.5px;
+  }
+  .cta-row { display: flex; gap: 12px; flex-wrap: wrap; margin-top: 14px; }
+  .cta {
+    background: var(--teal); color: #fff; border-radius: 8px; padding: 10px 20px;
+    font-weight: 600; font-size: 15px;
+  }
+  .cta:hover { background: var(--teal-dark); text-decoration: none; }
+  .cta.ghost { background: #fff; color: var(--teal); border: 1px solid var(--teal); }
+  .danger { border-color: var(--red); }
+  .danger button { background: var(--red); }
+  .signout-form { margin-top: 10px; }
+  .signout-form button { background: var(--navy-2); }
+
   @media (max-width: 860px) {
     .layout { flex-direction: column; }
     .sidebar {
@@ -221,11 +255,33 @@ NAV_ITEMS = [
 ]
 
 
-def page(title, body, active="/", subtitle=""):
+PUBLIC_NAV_ITEMS = [
+    ("/", "Home"),
+    ("/signin", "Sign in"),
+    ("/signup", "Sign up"),
+    ("/privacy", "Privacy"),
+    ("/terms", "Terms"),
+]
+
+
+def page(title, body, active="/", subtitle="", user=None, public=False):
+    items = PUBLIC_NAV_ITEMS if public else NAV_ITEMS
+    if user and not public:
+        items = NAV_ITEMS + [("/account", "Account")]
     nav = "".join(
         f"<a href='{href}'{' class=active' if href == active else ''}>{label}</a>"
-        for href, label in NAV_ITEMS)
+        for href, label in items)
     sub = f"<p>{html.escape(subtitle)}</p>" if subtitle else ""
+    if user and not public:
+        status = f"Signed in as {html.escape(user['email'])}"
+        foot = ("<form class='signout-form' method='post' action='/signout'>"
+                "<button type='submit'>Sign out</button></form>")
+    elif public:
+        status = "Nightly checks for live websites"
+        foot = ""
+    else:
+        status = "Nightly checks for live websites"
+        foot = ""
     return (
         "<!DOCTYPE html><html><head><meta charset='utf-8'>"
         "<meta name='viewport' content='width=device-width, initial-scale=1'>"
@@ -233,10 +289,10 @@ def page(title, body, active="/", subtitle=""):
         "<body><div class='layout'>"
         "<aside class='sidebar'>"
         "<div class='brand'><span class='mark'>&#9679;</span> Website Watchdog</div>"
-        "<div class='status-line'>Nightly checks for live websites</div>"
+        f"<div class='status-line'>{status}</div>"
         f"<nav class='side-nav'>{nav}</nav>"
         "<div class='side-foot'>The Watchdog only reports. It never fixes, "
-        "deploys, deletes, pays, or sends email.</div>"
+        f"deploys, or pays.{foot}</div>"
         "</aside>"
         f"<main class='main'><div class='page-head'><h1>{html.escape(title)}</h1>"
         f"{sub}</div>{body}</main>"
@@ -285,20 +341,68 @@ def get_store():
     return Store(DB_PATH)
 
 
+SESSION_COOKIE = "wd_session"
+
+
+def current_user(request):
+    """The signed in user for this request, or None."""
+    if request is None:
+        return None
+    return auth.user_for_session(get_store(), request.cookies.get(SESSION_COOKIE))
+
+
+def base_url_of(request):
+    return str(request.base_url).rstrip("/")
+
+
+def signin_redirect():
+    return RedirectResponse("/signin", status_code=303)
+
+
 @app.on_event("startup")
 def seed():
-    seed_all(get_store())
+    store = get_store()
+    owner = auth.ensure_owner(store)
+    seed_all(store, user_id=owner["id"])
+
+
+def landing_page():
+    body = """<section class="card"><h2>Your website, checked every night like a real customer</h2>
+<p>Website Watchdog visits your live website on a schedule, runs the journeys
+that matter, signing in, submitting a form, booking or checking out in test
+mode, and in the morning tells you in plain language what worked and what
+broke, with screenshots and a written diagnosis for every failure.</p>
+<div class="cta-row"><a class="cta" href="/signup">Create a free account</a>
+<a class="cta ghost" href="/signin">Sign in</a></div></section>
+<section class="card"><h2>How it works</h2>
+<p>1. Sign up and add your website. 2. Pick a journey template or write simple
+steps. 3. The Watchdog runs it nightly in your timezone and emails you an
+alert when something breaks, plus a short morning summary.</p></section>
+<section class="card"><h2>Honest limits</h2>
+<p>The Watchdog only reports. It never fixes, deploys, deletes, or pays, and
+it never completes a real payment. It stops at CAPTCHA and at codes sent to a
+real phone, unless you set up the test access package for your own site: your
+permission, a test account, and a test door such as a staging URL or test
+keys. You may only watch sites you own or have written permission to test.</p>
+<p class="meta"><a href="/privacy">Privacy</a> | <a href="/terms">Terms</a></p></section>"""
+    return page("Website Watchdog", body, active="/", public=True,
+                subtitle="Nightly checks for live websites, with a plain "
+                         "language report every morning.")
 
 
 @app.get("/", response_class=HTMLResponse)
-def dashboard():
+def dashboard(request: Request):
+    user = current_user(request)
+    if not user:
+        return landing_page()
     store = get_store()
-    sites = store.list_sites()
-    reports = store.list_reports()
-    journeys_all = store.list_journeys()
-    runs_all = store.list_runs(limit=100000)
-    failures_all = store.list_all_failures(limit=100000)
-    recurring = {(r["journey_id"], r["step_name"]) for r in store.recurring_failures()}
+    uid = user["id"]
+    sites = store.list_sites(uid)
+    reports = store.list_reports(uid)
+    journeys_all = store.list_journeys(user_id=uid)
+    runs_all = store.list_runs(limit=100000, user_id=uid)
+    failures_all = store.list_all_failures(limit=100000, user_id=uid)
+    recurring = {(r["journey_id"], r["step_name"]) for r in store.recurring_failures(user_id=uid)}
 
     finished = [r for r in runs_all if r["status"] in ("pass", "fail")]
     passed = [r for r in finished if r["status"] == "pass"]
@@ -327,7 +431,7 @@ def dashboard():
         else:
             status_html, when = "", "Never run yet."
         journey_rows = []
-        for journey in store.list_journeys(site["id"]):
+        for journey in store.list_journeys(site["id"], user_id=uid):
             badge = ""
             if any(jid == journey["id"] for jid, _step in recurring):
                 badge = " <span class='badge'>recurring failure</span>"
@@ -350,11 +454,9 @@ def dashboard():
         f"<span class='date'>{fmt_dt(r['created_at'])}</span></li>"
         for r in reports[:8]) or "<li class='empty'>No reports yet.</li>"
     add_form = """<section class="card"><h2>Add a site</h2>
-<form class="add-form" method="post" action="/sites">
-<label>Name <input name="name" required></label>
-<label>URL <input name="base_url" required size="42"></label>
-<button type="submit">Add site</button>
-</form></section>"""
+<p>Add your website, confirm it is yours to test, pick a journey template or
+write simple steps, and optionally save a test account for sign in journeys.</p>
+<div class="cta-row"><a class="cta" href="/sites/new">Add a site</a></div></section>"""
     body = (f"<div class='stats'>{stat_cards}</div>"
             + "".join(blocks) + add_form
             + "<section class='card'><h2>Recent reports</h2>"
@@ -365,22 +467,44 @@ def dashboard():
     if DEPLOYED_MODE:
         subtitle += (" Deployed mode: Run now queues the run for the "
                      "nightly worker instead of running a browser here.")
-    return page("Website Watchdog", body, active="/", subtitle=subtitle)
+    return page("Website Watchdog", body, active="/", subtitle=subtitle, user=user)
+
+
+MAX_SITES_PER_USER = int(os.environ.get("WATCHDOG_MAX_SITES", "10"))
+MANUAL_RUNS_PER_DAY = int(os.environ.get("WATCHDOG_MANUAL_RUNS_PER_DAY", "25"))
 
 
 @app.post("/sites")
-def add_site(name: str = Form(...), base_url: str = Form(...), owner_note: str = Form("")):
+def add_site(request: Request, name: str = Form(...), base_url: str = Form(...),
+             owner_note: str = Form("")):
+    user = current_user(request)
+    if not user:
+        raise HTTPException(status_code=401, detail="sign in required")
+    ok, error = security.validate_public_url(base_url)
+    if not ok:
+        raise HTTPException(status_code=400, detail=f"URL rejected: {error}")
     store = get_store()
-    site_id = store.add_site(name, base_url, owner_note)
+    if store.count_sites(user["id"]) >= MAX_SITES_PER_USER:
+        raise HTTPException(status_code=429,
+                            detail=f"site limit reached ({MAX_SITES_PER_USER} per account)")
+    site_id = store.add_site(name, base_url, owner_note, user_id=user["id"])
     return {"id": site_id}
 
 
 @app.post("/runs")
-def trigger_run(site_id: int = Form(...), journey_id: int = Form(None)):
+def trigger_run(request: Request, site_id: int = Form(...), journey_id: int = Form(None)):
+    user = current_user(request)
+    if not user:
+        raise HTTPException(status_code=401, detail="sign in required")
     store = get_store()
-    site = store.get_site(site_id)
+    site = store.get_site(site_id, user_id=user["id"])
     if not site:
         raise HTTPException(status_code=404, detail="site not found")
+    from datetime import datetime, timezone
+    day_start = datetime.now(timezone.utc).strftime("%Y-%m-%dT00:00:00+00:00")
+    if store.count_runs_since(user["id"], day_start) >= MANUAL_RUNS_PER_DAY:
+        raise HTTPException(status_code=429,
+                            detail=f"daily run limit reached ({MANUAL_RUNS_PER_DAY})")
     if DEPLOYED_MODE:
         run_id = store.queue_run(site_id, journey_id)
         return {"status": "queued", "run_id": run_id, "site_id": site_id,
@@ -390,7 +514,7 @@ def trigger_run(site_id: int = Form(...), journey_id: int = Form(None)):
 
     def work():
         s = get_store()
-        journey = s.get_journey(journey_id) if journey_id else None
+        journey = s.get_journey(journey_id, user_id=user["id"]) if journey_id else None
         run_site_check(s, site, journey)
 
     threading.Thread(target=work, daemon=True).start()
@@ -398,12 +522,15 @@ def trigger_run(site_id: int = Form(...), journey_id: int = Form(None)):
 
 
 @app.get("/runs", response_class=HTMLResponse)
-def runs_page():
+def runs_page(request: Request):
+    user = current_user(request)
+    if not user:
+        return signin_redirect()
     store = get_store()
-    sites = {s["id"]: s["name"] for s in store.list_sites()}
-    journeys = {j["id"]: j["name"] for j in store.list_journeys()}
+    sites = {s["id"]: s["name"] for s in store.list_sites(user["id"])}
+    journeys = {j["id"]: j["name"] for j in store.list_journeys(user_id=user["id"])}
     rows = []
-    for run in store.list_runs(limit=100):
+    for run in store.list_runs(limit=100, user_id=user["id"]):
         rows.append(
             f"<tr><td>{run['id']}</td>"
             f"<td>{html.escape(sites.get(run['site_id'], ''))}</td>"
@@ -420,20 +547,27 @@ def runs_page():
                 "</section>")
     else:
         body = "<section class='card'><p class='empty'>No runs yet.</p></section>"
-    return page("Run history", body, active="/runs",
+    return page("Run history", body, active="/runs", user=user,
                 subtitle="Every check the Watchdog has run, newest first.")
 
 
 @app.get("/api/runs")
-def list_runs():
-    return get_store().list_runs()
+def list_runs(request: Request):
+    user = current_user(request)
+    if not user:
+        raise HTTPException(status_code=401, detail="sign in required")
+    return get_store().list_runs(user_id=user["id"])
 
 
 @app.get("/failures", response_class=HTMLResponse)
-def failures_page():
+def failures_page(request: Request):
+    user = current_user(request)
+    if not user:
+        return signin_redirect()
     store = get_store()
-    failures = store.list_all_failures()
-    recurring = {(r["journey_id"], r["step_name"]): r for r in store.recurring_failures()}
+    failures = store.list_all_failures(user_id=user["id"])
+    recurring = {(r["journey_id"], r["step_name"]): r
+                 for r in store.recurring_failures(user_id=user["id"])}
     first_seen = {}
     for failure in reversed(failures):
         first_seen[failure["step_name"]] = failure["created_at"]
@@ -458,14 +592,17 @@ def failures_page():
                 + "".join(rows) + "</table></div></section>")
     else:
         body = "<section class='card'><p class='empty'>No failures recorded. A calm list.</p></section>"
-    return page("Failures", body, active="/failures",
+    return page("Failures", body, active="/failures", user=user,
                 subtitle="What broke, where, and how serious it is.")
 
 
 @app.get("/reports/{report_id}", response_class=HTMLResponse)
-def view_report(report_id: int):
+def view_report(request: Request, report_id: int):
+    user = current_user(request)
+    if not user:
+        return signin_redirect()
     store = get_store()
-    report = store.get_report(report_id)
+    report = store.get_report(report_id, user_id=user["id"])
     if not report:
         raise HTTPException(status_code=404, detail="report not found")
     shot_html = ""
@@ -483,7 +620,7 @@ def view_report(report_id: int):
         meta += f" | Run {report['run_id']}"
     meta += "</p>"
     body = shot_html + f"<div class='doc'><pre>{html.escape(report['body'])}</pre></div>" + meta
-    return page(report["title"], body, active="")
+    return page(report["title"], body, active="", user=user)
 
 
 @app.get("/screenshots/{name}")
@@ -497,18 +634,491 @@ def view_screenshot(name: str):
 
 
 @app.get("/summary", response_class=HTMLResponse)
-def view_summary():
-    text, draft_path, _report_id = morning_summary(get_store())
+def view_summary(request: Request):
+    user = current_user(request)
+    if not user:
+        return signin_redirect()
+    text, draft_path, _report_id = morning_summary(get_store(), user_id=user["id"])
+    mode_note = ("Email is in draft mode (no mail provider configured), so this "
+                 "summary is recorded, not sent." if notify.email_mode() == "draft"
+                 else "Email is configured and summaries are sent when enabled "
+                      "in your account settings.")
     body = (f"<div class='doc'><pre>{html.escape(text)}</pre></div>"
-            f"<p class='meta'>Email draft file: {html.escape(draft_path)} "
-            "(draft only, never auto sent). <a href='/draft'>View the draft</a></p>")
-    return page("Morning summary", body, active="/summary",
+            f"<p class='meta'>{mode_note} <a href='/draft'>View the latest draft</a></p>")
+    return page("Morning summary", body, active="/summary", user=user,
                 subtitle="What ran last night, what passed, and what broke.")
 
 
 @app.get("/draft", response_class=PlainTextResponse)
-def view_draft():
+def view_draft(request: Request):
+    user = current_user(request)
+    if not user:
+        raise HTTPException(status_code=401, detail="sign in required")
+    store = get_store()
+    entries = store.list_outbox(user["id"], limit=1)
+    if entries:
+        entry = entries[0]
+        state = "sent" if entry["sent"] else "DRAFT, not sent"
+        return (f"To: {entry['to_email']}\nSubject: {entry['subject']}\n"
+                f"Status: {state}\n\n{entry['body']}")
     drafts = sorted(DRAFTS_DIR.glob("morning-summary-*.txt"))
     if not drafts:
         return "No email draft yet. Open the morning summary page to generate one."
     return drafts[-1].read_text(encoding="utf-8")
+
+
+# ---- Phase 2: public pages, accounts, onboarding, account controls ----
+
+def _auth_card(title, inner, message="", error="", public=True):
+    note = f"<div class='notice'>{html.escape(message)}</div>" if message else ""
+    err = f"<div class='error'>{html.escape(error)}</div>" if error else ""
+    body = f"<section class='card auth-card'>{note}{err}{inner}</section>"
+    return page(title, body, active="", public=public)
+
+
+@app.get("/privacy", response_class=HTMLResponse)
+def privacy_page():
+    body = """<section class="card"><h2>What we store</h2>
+<p>Your account email, a salted hash of your password (never the password
+itself), the websites and journeys you add, run results, failure reports with
+screenshots, and your notification settings. Test account credentials you
+save for your own sites are stored encrypted and are only decrypted in
+memory while a journey runs.</p></section>
+<section class="card"><h2>What we do with it</h2>
+<p>Your data is used only to run your checks and send your alerts and
+summaries. It is never sold, and one account can never see another
+account's sites, runs, or reports.</p></section>
+<section class="card"><h2>Your controls</h2>
+<p>From your account page you can export everything we hold for you as
+JSON, and delete your account and all of its data at any time. Deletion is
+immediate and cannot be undone. Questions: contact the operator of this
+deployment.</p></section>"""
+    return page("Privacy", body, active="/privacy", public=True,
+                subtitle="Starter privacy policy for the Watchdog service.")
+
+
+@app.get("/terms", response_class=HTMLResponse)
+def terms_page():
+    body = """<section class="card"><h2>What the service does</h2>
+<p>Website Watchdog runs automated journeys against websites you add, on a
+schedule, and reports what passed and what failed. It only reports. It
+never fixes, deploys, deletes, or pays, and it never completes a real
+payment.</p></section>
+<section class="card"><h2>Your responsibilities</h2>
+<p>You may only add websites you own or have written permission to test,
+and you confirm that when you add a site. Deep journeys stop at CAPTCHA and
+at codes sent to a real phone unless you set up the test access package for
+your own site. Do not use the service to probe, load test, or interfere
+with anyone else's website.</p></section>
+<section class="card"><h2>Limits</h2>
+<p>Accounts have rate limits and daily run caps, and diagnosis calls are
+capped per account per month. The service is provided as is, without a
+guarantee that every failure will be caught.</p></section>"""
+    return page("Terms", body, active="/terms", public=True,
+                subtitle="Starter terms for the Watchdog service.")
+
+
+@app.get("/signup", response_class=HTMLResponse)
+def signup_form(request: Request):
+    if current_user(request):
+        return RedirectResponse("/", status_code=303)
+    inner = """<form method="post" action="/signup">
+<label class="field">Email <input name="email" type="email" required></label>
+<label class="field">Password (at least 8 characters)
+<input name="password" type="password" required minlength="8"></label>
+<label class="field">Timezone <input name="timezone" value="UTC"></label>
+<label class="field">Nightly run hour (0 to 23, your local time)
+<input name="run_hour" type="number" min="0" max="23" value="3"></label>
+<button type="submit">Create account</button></form>
+<p class="meta">Already have an account? <a href="/signin">Sign in</a></p>"""
+    return _auth_card("Create account", inner)
+
+
+@app.post("/signup", response_class=HTMLResponse)
+def signup_submit(request: Request, email: str = Form(...),
+                  password: str = Form(...), timezone: str = Form("UTC"),
+                  run_hour: int = Form(3)):
+    store = get_store()
+    email = email.strip().lower()
+    if "@" not in email or "." not in email.split("@")[-1]:
+        return _auth_card("Create account", "<p>That email does not look right.</p>",
+                          error="Enter a valid email address.")
+    if len(password) < 8:
+        return _auth_card("Create account", "<p>Password too short.</p>",
+                          error="Use at least 8 characters.")
+    if store.get_user_by_email(email):
+        return _auth_card("Create account",
+                          "<p class='meta'>Already registered? <a href='/signin'>Sign in</a></p>",
+                          error="An account with this email already exists.")
+    user_id = store.create_user(email, auth.hash_password(password), verified=0,
+                                timezone=timezone.strip() or "UTC",
+                                run_hour=max(0, min(23, run_hour)))
+    user = store.get_user(user_id)
+    _raw, link = auth.issue_link_token(store, user, "verify",
+                                       base_url=base_url_of(request))
+    if notify.email_mode() == "draft":
+        inner = (f"<p>Your account is created. Email is in draft mode on this "
+                 f"deployment, so instead of mailing the verification link, "
+                 f"here it is:</p><p><a href='{link}'>{html.escape(link)}</a></p>"
+                 "<p class='meta'>The link expires in 24 hours and works once.</p>")
+    else:
+        inner = ("<p>Your account is created. We emailed you a verification "
+                 "link. Open it, then sign in.</p>")
+    return _auth_card("Check your email", inner, message="Account created")
+
+
+@app.get("/verify/{token}", response_class=HTMLResponse)
+def verify_email(request: Request, token: str):
+    store = get_store()
+    row = auth.valid_link_token(store, token, "verify")
+    if not row:
+        return _auth_card("Verification failed",
+                          "<p>This link is invalid, already used, or expired. "
+                          "Sign in to get a fresh one.</p>",
+                          error="Verification link not accepted.")
+    store.set_user_verified(row["user_id"])
+    store.mark_auth_token_used(row["id"])
+    return RedirectResponse("/signin?msg=Email verified, sign in", status_code=303)
+
+
+@app.get("/signin", response_class=HTMLResponse)
+def signin_form(request: Request, msg: str = ""):
+    if current_user(request):
+        return RedirectResponse("/", status_code=303)
+    inner = """<form method="post" action="/signin">
+<label class="field">Email <input name="email" type="email" required></label>
+<label class="field">Password <input name="password" type="password" required></label>
+<button type="submit">Sign in</button></form>
+<p class="meta"><a href="/forgot">Forgot your password?</a> |
+New here? <a href="/signup">Create an account</a></p>"""
+    return _auth_card("Sign in", inner, message=msg)
+
+
+@app.post("/signin")
+def signin_submit(request: Request, email: str = Form(...),
+                  password: str = Form(...)):
+    store = get_store()
+    user = store.get_user_by_email(email.strip().lower())
+    if not user or not auth.verify_password(password, user["password_hash"]):
+        return _auth_card("Sign in", "<p>Try again.</p>",
+                          error="Email or password is wrong.")
+    if not user["verified"]:
+        _raw, link = auth.issue_link_token(store, user, "verify",
+                                           base_url=base_url_of(request))
+        if notify.email_mode() == "draft":
+            inner = (f"<p>Your email is not verified yet. Draft mode link:</p>"
+                     f"<p><a href='{link}'>{html.escape(link)}</a></p>")
+        else:
+            inner = "<p>Your email is not verified yet. A fresh link was emailed.</p>"
+        return _auth_card("Verify your email", inner,
+                          error="Verify your email before signing in.")
+    raw = auth.create_session(store, user["id"])
+    resp = RedirectResponse("/", status_code=303)
+    resp.set_cookie(SESSION_COOKIE, raw, max_age=auth.SESSION_DAYS * 86400,
+                    httponly=True, samesite="lax")
+    return resp
+
+
+@app.post("/signout")
+def signout(request: Request):
+    raw = request.cookies.get(SESSION_COOKIE)
+    if raw:
+        get_store().delete_session(auth.hash_token(raw))
+    resp = RedirectResponse("/", status_code=303)
+    resp.delete_cookie(SESSION_COOKIE)
+    return resp
+
+
+@app.get("/forgot", response_class=HTMLResponse)
+def forgot_form():
+    inner = """<form method="post" action="/forgot">
+<label class="field">Email <input name="email" type="email" required></label>
+<button type="submit">Send reset link</button></form>"""
+    return _auth_card("Forgot password", inner)
+
+
+@app.post("/forgot", response_class=HTMLResponse)
+def forgot_submit(request: Request, email: str = Form(...)):
+    store = get_store()
+    user = store.get_user_by_email(email.strip().lower())
+    inner = ("<p>If an account exists for that email, a reset link is on its "
+             "way. It expires in 2 hours.</p>")
+    if user:
+        _raw, link = auth.issue_link_token(store, user, "reset",
+                                           base_url=base_url_of(request))
+        if notify.email_mode() == "draft":
+            inner += (f"<p>Draft mode link: <a href='{link}'>"
+                      f"{html.escape(link)}</a></p>")
+    return _auth_card("Forgot password", inner, message="Request received")
+
+
+@app.get("/reset/{token}", response_class=HTMLResponse)
+def reset_form(request: Request, token: str):
+    store = get_store()
+    if not auth.valid_link_token(store, token, "reset"):
+        return _auth_card("Reset failed",
+                          "<p>This link is invalid, already used, or expired.</p>",
+                          error="Reset link not accepted.")
+    inner = f"""<form method="post" action="/reset/{html.escape(token)}">
+<label class="field">New password (at least 8 characters)
+<input name="password" type="password" required minlength="8"></label>
+<button type="submit">Set new password</button></form>"""
+    return _auth_card("Set a new password", inner)
+
+
+@app.post("/reset/{token}")
+def reset_submit(request: Request, token: str, password: str = Form(...)):
+    store = get_store()
+    row = auth.valid_link_token(store, token, "reset")
+    if not row:
+        return _auth_card("Reset failed",
+                          "<p>This link is invalid, already used, or expired.</p>",
+                          error="Reset link not accepted.")
+    if len(password) < 8:
+        return _auth_card("Set a new password", "<p>Password too short.</p>",
+                          error="Use at least 8 characters.")
+    store.update_user_password(row["user_id"], auth.hash_password(password))
+    store.mark_auth_token_used(row["id"])
+    store.delete_user_sessions(row["user_id"])
+    return RedirectResponse("/signin?msg=Password updated, sign in", status_code=303)
+
+
+@app.get("/unsubscribe/{token}", response_class=HTMLResponse)
+def unsubscribe(request: Request, token: str):
+    store = get_store()
+    row = store.get_auth_token(auth.hash_token(token), "unsubscribe")
+    if row:
+        store.update_user_settings(row["user_id"], alerts_enabled=0,
+                                   summary_enabled=0, unsubscribed=1)
+        body = ("<section class='card'><h2>Unsubscribed</h2>"
+                "<p>Alert and summary emails are off for your account. "
+                "You can turn them back on from your account page.</p></section>")
+    else:
+        body = ("<section class='card'><h2>Link not recognized</h2>"
+                "<p>This unsubscribe link does not match an account.</p></section>")
+    return page("Unsubscribe", body, active="", public=True)
+
+
+TIMEZONE_HINTS = ("UTC, America/Chicago, America/New_York, America/Los_Angeles, "
+                  "Europe/London, Europe/Berlin, Asia/Kolkata, Asia/Singapore, "
+                  "Australia/Sydney")
+
+
+@app.get("/sites/new", response_class=HTMLResponse)
+def new_site_form(request: Request, error: str = ""):
+    user = current_user(request)
+    if not user:
+        return signin_redirect()
+    template_options = "".join(
+        f"<option value='{key}'>{html.escape(label)}</option>"
+        for key, label in onboarding.TEMPLATE_LABELS.items())
+    door_options = "".join(
+        f"<option value='{value}'>{label}</option>" for value, label in [
+            ("none", "None, deep journeys stop at CAPTCHA"),
+            ("test_keys", "CAPTCHA test keys on the site"),
+            ("test_account_exempt", "Test account is exempt from CAPTCHA"),
+            ("staging", "Staging URL instead of production"),
+            ("allowlist", "Runner allowlisted by IP or header")])
+    err = f"<div class='error'>{html.escape(error)}</div>" if error else ""
+    inner = f"""{err}
+<form method="post" action="/sites/new">
+<section class="card"><h2>Site</h2>
+<label class="field">Name <input name="name" required></label>
+<label class="field">Base URL <input name="base_url" required placeholder="https://example.com"></label>
+<label class="field check"><input type="checkbox" name="permission" value="yes" required>
+<span>I own this website, or I have written permission from its owner to run
+automated journeys against it.</span></label></section>
+<section class="card"><h2>Test access package (optional)</h2>
+<label class="field">Test door
+<select name="test_door">{door_options}</select></label>
+<label class="field">Staging URL (when the test door is a staging URL)
+<input name="staging_url" placeholder="https://staging.example.com"></label>
+<label class="field">Test account username
+<input name="test_username" autocomplete="off"></label>
+<label class="field">Test account password
+<input name="test_password" type="password" autocomplete="off"></label>
+<p class="meta">Credentials are stored encrypted and used only as
+env:WATCHDOG_SITE_USER and env:WATCHDOG_SITE_PASS in your journeys.
+If this deployment has no encryption key configured, saving credentials is
+refused rather than stored in plain text.</p></section>
+<section class="card"><h2>Journey template</h2>
+<label class="field">Template <select name="template">{template_options}</select></label>
+<label class="field">Sign in page path (sign in template) <input name="login_path" value="/login"></label>
+<label class="field">Username field selector <input name="username_selector" placeholder="#email"></label>
+<label class="field">Password field selector <input name="password_selector" placeholder="#password"></label>
+<label class="field">Form page path (form template) <input name="form_path" value="/contact"></label>
+<label class="field">Form fields, one per line as selector = value
+<textarea name="form_fields" placeholder="#name = Watchdog Test&#10;#email = test@example.com"></textarea></label>
+<label class="field">Booking start path (booking template) <input name="start_path" value="/"></label>
+<label class="field">Button text to click (booking template) <input name="button_text"></label>
+<label class="field">Submit button selector (sign in and form templates)
+<input name="submit_selector" placeholder="button[type=submit]"></label>
+<label class="field">Success text to check for <input name="success_text"></label>
+</section>
+<section class="card"><h2>Or write custom steps</h2>
+<p class="meta">One step per line: goto | url, click | selector,
+type | selector | value, assert_text | text. When this box has steps, it is
+used instead of the template. Reference the test account as
+env:WATCHDOG_SITE_USER and env:WATCHDOG_SITE_PASS.</p>
+<label class="field">Custom steps
+<textarea name="custom_steps" placeholder="goto | /login&#10;type | #email | env:WATCHDOG_SITE_USER&#10;click | #go&#10;assert_text | Welcome"></textarea></label>
+<label class="field">Journey name <input name="journey_name" value="Custom journey"></label>
+<button type="submit">Add site and journey</button></section>
+</form>"""
+    return page("Add a site", inner, active="", user=user,
+                subtitle="Add a website you own or have permission to test.")
+
+
+@app.post("/sites/new", response_class=HTMLResponse)
+def new_site_submit(request: Request, name: str = Form(...),
+                    base_url: str = Form(...), permission: str = Form(""),
+                    test_door: str = Form("none"), staging_url: str = Form(""),
+                    test_username: str = Form(""), test_password: str = Form(""),
+                    template: str = Form("load"), login_path: str = Form(""),
+                    username_selector: str = Form(""),
+                    password_selector: str = Form(""),
+                    submit_selector: str = Form(""), success_text: str = Form(""),
+                    form_path: str = Form(""), form_fields: str = Form(""),
+                    start_path: str = Form(""), button_text: str = Form(""),
+                    custom_steps: str = Form(""), journey_name: str = Form("")):
+    user = current_user(request)
+    if not user:
+        return signin_redirect()
+    store = get_store()
+
+    def fail(message):
+        return new_site_form(request, error=message)
+
+    if permission != "yes":
+        return fail("Confirm that you own this site or have written permission "
+                    "to test it. The Watchdog does not run against sites without that.")
+    ok, error = security.validate_public_url(base_url)
+    if not ok:
+        return fail(f"Base URL rejected: {error}")
+    staging_url = staging_url.strip()
+    if staging_url:
+        ok, error = security.validate_public_url(staging_url)
+        if not ok:
+            return fail(f"Staging URL rejected: {error}")
+    if store.count_sites(user["id"]) >= MAX_SITES_PER_USER:
+        return fail(f"Site limit reached ({MAX_SITES_PER_USER} per account).")
+    ciphertext = ""
+    if test_username.strip() or test_password.strip():
+        if not crypto.credentials_available():
+            return fail("This deployment has no encryption key configured "
+                        "(WATCHDOG_SECRET_KEY), so test account credentials "
+                        "cannot be stored. Leave them blank, or ask the "
+                        "operator to set the key.")
+        import json as _json
+        ciphertext = crypto.encrypt_credential(_json.dumps(
+            {"username": test_username.strip(), "password": test_password}))
+    fields = {
+        "login_path": login_path, "username_selector": username_selector,
+        "password_selector": password_selector, "submit_selector": submit_selector,
+        "success_text": success_text, "form_path": form_path,
+        "form_fields": form_fields, "start_path": start_path,
+        "button_text": button_text,
+    }
+    try:
+        if custom_steps.strip():
+            steps = onboarding.parse_custom_steps(custom_steps, base_url)
+            journey_label = journey_name.strip() or "Custom journey"
+            payload = {"steps": steps,
+                       "config": {"stop_on_real_payment": True,
+                                  "stop_on_external_code": True}}
+        else:
+            journey_label, payload = onboarding.build_template_journey(
+                template, base_url, fields)
+    except ValueError as exc:
+        return fail(str(exc))
+    site_id = store.add_site(name.strip(), base_url.strip(), user_id=user["id"],
+                             permission_confirmed=1, test_door=test_door,
+                             staging_url=staging_url, cred_ciphertext=ciphertext)
+    ref = "encrypted test account on file" if ciphertext else ""
+    store.add_journey(site_id, journey_label, payload, ref)
+    return RedirectResponse("/", status_code=303)
+
+
+@app.get("/account", response_class=HTMLResponse)
+def account_page(request: Request, saved: str = ""):
+    user = current_user(request)
+    if not user:
+        return signin_redirect()
+    note = "<div class='notice'>Settings saved.</div>" if saved else ""
+    alerts_checked = "checked" if user["alerts_enabled"] else ""
+    summary_checked = "checked" if user["summary_enabled"] else ""
+    inner = f"""{note}
+<section class="card"><h2>Account settings</h2>
+<p class="sub">{html.escape(user['email'])}</p>
+<form method="post" action="/account/settings">
+<label class="field">Timezone (IANA name, for example America/Chicago)
+<input name="timezone" value="{html.escape(user['timezone'] or 'UTC')}"></label>
+<p class="meta">Common zones: {TIMEZONE_HINTS}</p>
+<label class="field">Nightly run hour (0 to 23, your local time)
+<input name="run_hour" type="number" min="0" max="23" value="{user['run_hour']}"></label>
+<label class="field check"><input type="checkbox" name="alerts" value="yes" {alerts_checked}>
+<span>Email me when a check fails</span></label>
+<label class="field check"><input type="checkbox" name="summary" value="yes" {summary_checked}>
+<span>Email me the morning summary</span></label>
+<button type="submit">Save settings</button></form></section>
+<section class="card"><h2>Your data</h2>
+<p>Download everything the Watchdog holds for your account: sites,
+journeys, runs, failures, and reports, as one JSON file.</p>
+<div class="cta-row"><a class="cta ghost" href="/account/export">Export my data</a></div></section>
+<section class="card danger"><h2>Delete account</h2>
+<p>This removes your account, your sites, journeys, runs, failures, and
+reports. It cannot be undone.</p>
+<form method="post" action="/account/delete">
+<label class="field">Confirm with your password
+<input name="password" type="password" required></label>
+<button type="submit">Delete my account and data</button></form></section>"""
+    return page("Account", inner, active="/account", user=user,
+                subtitle="Settings, data export, and account deletion.")
+
+
+@app.post("/account/settings")
+def account_settings(request: Request, timezone: str = Form("UTC"),
+                     run_hour: int = Form(3), alerts: str = Form(""),
+                     summary: str = Form("")):
+    user = current_user(request)
+    if not user:
+        return signin_redirect()
+    from zoneinfo import ZoneInfo
+    tz = timezone.strip() or "UTC"
+    try:
+        ZoneInfo(tz)
+    except Exception:
+        tz = "UTC"
+    store = get_store()
+    store.update_user_settings(
+        user["id"], timezone=tz, run_hour=max(0, min(23, run_hour)),
+        alerts_enabled=1 if alerts == "yes" else 0,
+        summary_enabled=1 if summary == "yes" else 0,
+        unsubscribed=0 if (alerts == "yes" or summary == "yes") else None)
+    return RedirectResponse("/account?saved=1", status_code=303)
+
+
+@app.get("/account/export")
+def account_export(request: Request):
+    user = current_user(request)
+    if not user:
+        raise HTTPException(status_code=401, detail="sign in required")
+    import json as _json
+    data = get_store().export_user_data(user["id"])
+    body = _json.dumps(data, indent=2, default=str)
+    return Response(body, media_type="application/json", headers={
+        "Content-Disposition": "attachment; filename=watchdog-export.json"})
+
+
+@app.post("/account/delete", response_class=HTMLResponse)
+def account_delete(request: Request, password: str = Form(...)):
+    user = current_user(request)
+    if not user:
+        return signin_redirect()
+    store = get_store()
+    if not auth.verify_password(password, user["password_hash"]):
+        return account_page(request)
+    store.delete_user(user["id"])
+    resp = RedirectResponse("/", status_code=303)
+    resp.delete_cookie(SESSION_COOKIE)
+    return resp
