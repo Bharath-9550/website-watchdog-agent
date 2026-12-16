@@ -237,7 +237,21 @@ EXTRA_COLUMNS = {
     },
     "runs": {"user_id": "INTEGER"},
     "reports": {"user_id": "INTEGER"},
+    "usage_counters": {
+        "evidence_puts": "INTEGER NOT NULL DEFAULT 0",
+        "evidence_bytes": "INTEGER NOT NULL DEFAULT 0",
+    },
 }
+
+# Evidence uploads go to one shared bucket for the whole service, so
+# their monthly usage is tracked on a single global counter row with
+# this sentinel user id. Real user ids start at 1, and delete_user
+# only ever removes the deleting user's own row.
+GLOBAL_USAGE_USER_ID = 0
+
+
+def current_month():
+    return datetime.now(timezone.utc).strftime("%Y-%m")
 
 
 def now_iso():
@@ -703,6 +717,40 @@ class Store:
                 " WHERE user_id = ? AND month = ?", (user_id, month))
             self.conn.commit()
         return current + 1
+
+    def get_evidence_usage(self, month=None):
+        """This month's evidence upload totals (S3 PUT count and bytes)
+        from the global counter row. Zeroes when nothing uploaded yet."""
+        row = self._fetchone(
+            "SELECT evidence_puts, evidence_bytes FROM usage_counters"
+            " WHERE user_id = ? AND month = ?",
+            (GLOBAL_USAGE_USER_ID, month or current_month()))
+        if not row:
+            return {"puts": 0, "bytes": 0}
+        return {"puts": row["evidence_puts"] or 0,
+                "bytes": row["evidence_bytes"] or 0}
+
+    def record_evidence_upload(self, nbytes, month=None):
+        """Count one successful evidence upload. A single upsert under
+        the store lock, so parallel runner threads cannot lose counts.
+        Returns the updated totals."""
+        month = month or current_month()
+        with self._lock:
+            self._execute(
+                "INSERT INTO usage_counters"
+                " (user_id, month, gemini_calls, evidence_puts, evidence_bytes)"
+                " VALUES (?, ?, 0, 1, ?)"
+                " ON CONFLICT (user_id, month) DO UPDATE SET"
+                " evidence_puts = usage_counters.evidence_puts + 1,"
+                " evidence_bytes = usage_counters.evidence_bytes + excluded.evidence_bytes",
+                (GLOBAL_USAGE_USER_ID, month, int(nbytes)))
+            self.conn.commit()
+        return self.get_evidence_usage(month)
+
+    def update_report_body(self, report_id, body):
+        self._execute(
+            "UPDATE reports SET body = ? WHERE id = ?", (body, report_id))
+        self.conn.commit()
 
     def assign_site_owner(self, site_id, user_id):
         self._execute("UPDATE sites SET user_id = ? WHERE id = ?", (user_id, site_id))
