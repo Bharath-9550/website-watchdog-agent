@@ -51,7 +51,10 @@ git push -u origin main
    instead of launching a browser on the free tier. That is by design.
    Journeys execute from the CLI under the GitHub Actions nightly
    workflow (Step 5), which writes to the same Neon database when
-   DATABASE_URL is set there too.
+   DATABASE_URL is set there too. Since the Phase 2 follow up build,
+   the nightly run-due also drains those queued Run now rows and
+   executes them, so a manual click is finished by the next nightly
+   run instead of waiting forever.
 4. Free tier note: the service sleeps when idle, so the first load can
    take about a minute. The Watchdog own cold start rule already treats
    slow first loads of watched sites the same way.
@@ -81,9 +84,47 @@ git push -u origin main
 2. Free tier disk is temporary: screenshots and report files live under
    STORAGE_DIR on the service disk and can be lost on a redeploy. The
    database (sites, journeys, runs, failures, report text) is in Neon
-   and is safe. Object storage (R2 or S3) is the planned Phase 1.5 fix,
-   and every file path already goes through watchdog/storage.py to make
-   that a small change.
+   and is safe. The fix is built: when the four S3 variables below are
+   set, evidence files are stored in an S3 compatible bucket (the
+   runner uploads them, the web service serves screenshots from the
+   bucket). Until the bucket exists and the variables are set, the
+   temporary disk behavior above still applies.
+
+## Step 6 (optional): Cloudflare R2 evidence bucket
+
+Do this when you want screenshots and report files to survive
+redeploys. About ten minutes, free tier, your Cloudflare account.
+
+1. Sign in at dash.cloudflare.com (create the free account first if
+   you do not have one). In the left sidebar choose R2 Object Storage.
+   If Cloudflare asks you to enable R2 with a payment method on file,
+   that is its standard free plan gate; the free tier includes 10 GB
+   of storage and the Watchdog uses a tiny fraction.
+2. Click Create bucket. Name it watchdog-evidence. Leave the location
+   automatic and click Create.
+3. Back on the R2 overview page, click Manage R2 API Tokens, then
+   Create API Token. Choose the Object Read and Write permission,
+   apply it to the watchdog-evidence bucket only, and create it.
+4. The token page shows four values, once. Copy each one straight
+   into the matching setting; never paste them into a file or chat:
+   - Access Key ID: this is S3_ACCESS_KEY_ID.
+   - Secret Access Key: this is S3_SECRET_ACCESS_KEY.
+   - The endpoint shown for your account, shaped like
+     https://<account-id>.r2.cloudflarestorage.com : this is
+     S3_ENDPOINT_URL.
+   - The bucket name, watchdog-evidence: this is S3_BUCKET.
+5. Set the four values in two places:
+   - Render: the website-watchdog service, Environment tab, fill the
+     four S3 variables (they are declared in render.yaml as sync
+     false). Save; the service redeploys.
+   - GitHub: the website-watchdog-agent repo, Settings, Secrets and
+     variables, Actions, add four repository secrets with the same
+     names and values. The nightly worker needs them because it is
+     the worker that writes the files.
+6. Check: after the next nightly run, open a report with a screenshot
+   on the live dashboard. The screenshot now comes from the bucket.
+   Old screenshots from before the bucket existed stay on the old
+   disk only and may already be gone; new ones are durable.
 3. Seeded demo data: the dashboard seeds the Sevayu and Mini Yuga
    fixture sites on first boot, same as locally. That is expected for
    this single tenant phase.
