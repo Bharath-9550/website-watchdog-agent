@@ -35,11 +35,24 @@ def _resolve(hostname):
     return sorted({info[4][0] for info in infos})
 
 
+FAKE_IP_NETWORK = ipaddress.ip_network("198.18.0.0/15")
+
+
 def _ip_is_public(ip_text):
     try:
         ip = ipaddress.ip_address(ip_text)
     except ValueError:
         return False
+    if ip in FAKE_IP_NETWORK:
+        # 198.18.0.0/15 is the benchmarking range, and it is also the
+        # synthetic answer range used by fake IP proxies (common in
+        # sandboxes and some corporate networks), where every public
+        # hostname resolves into it and the proxy maps it back to the
+        # real address. Blocking it would block every public site on
+        # such a network. It never reaches a private LAN: the ranges
+        # that do (10/8, 172.16/12, 192.168/16, 169.254/16, 127/8)
+        # stay blocked below.
+        return True
     return ip.is_global and not ip.is_multicast
 
 

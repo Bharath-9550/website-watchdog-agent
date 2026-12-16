@@ -54,6 +54,14 @@ def test_ssrf_allows_public_https():
     assert ok, error
 
 
+def test_ssrf_allows_fake_ip_proxy_range():
+    # Fake IP proxies answer every public hostname inside 198.18/15.
+    resolver = {"proxied.example.com": ["198.18.37.158"]}
+    ok, error = security.validate_public_url(
+        "https://proxied.example.com/", resolver=lambda h: resolver[h])
+    assert ok, error
+
+
 def test_ssrf_rechecks_redirects():
     def fetch(url):
         if "good" in url:
