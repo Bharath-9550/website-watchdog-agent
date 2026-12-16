@@ -66,6 +66,50 @@ CREATE TABLE IF NOT EXISTS reports (
     status TEXT NOT NULL DEFAULT 'draft',
     created_at TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS users (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    email TEXT NOT NULL UNIQUE,
+    password_hash TEXT NOT NULL,
+    verified INTEGER NOT NULL DEFAULT 0,
+    timezone TEXT DEFAULT 'UTC',
+    run_hour INTEGER NOT NULL DEFAULT 3,
+    alerts_enabled INTEGER NOT NULL DEFAULT 1,
+    summary_enabled INTEGER NOT NULL DEFAULT 1,
+    unsubscribed INTEGER NOT NULL DEFAULT 0,
+    created_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS sessions (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id INTEGER NOT NULL REFERENCES users(id),
+    token_hash TEXT NOT NULL UNIQUE,
+    expires_at TEXT NOT NULL,
+    created_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS auth_tokens (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id INTEGER NOT NULL REFERENCES users(id),
+    purpose TEXT NOT NULL,
+    token_hash TEXT NOT NULL UNIQUE,
+    expires_at TEXT NOT NULL,
+    used_at TEXT,
+    created_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS outbox (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id INTEGER,
+    to_email TEXT NOT NULL,
+    subject TEXT NOT NULL,
+    body TEXT NOT NULL,
+    kind TEXT NOT NULL DEFAULT 'info',
+    sent INTEGER NOT NULL DEFAULT 0,
+    created_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS usage_counters (
+    user_id INTEGER NOT NULL,
+    month TEXT NOT NULL,
+    gemini_calls INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY (user_id, month)
+);
 """
 
 POSTGRES_SCHEMA = """
@@ -112,6 +156,50 @@ CREATE TABLE IF NOT EXISTS reports (
     status TEXT NOT NULL DEFAULT 'draft',
     created_at TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS users (
+    id SERIAL PRIMARY KEY,
+    email TEXT NOT NULL UNIQUE,
+    password_hash TEXT NOT NULL,
+    verified INTEGER NOT NULL DEFAULT 0,
+    timezone TEXT DEFAULT 'UTC',
+    run_hour INTEGER NOT NULL DEFAULT 3,
+    alerts_enabled INTEGER NOT NULL DEFAULT 1,
+    summary_enabled INTEGER NOT NULL DEFAULT 1,
+    unsubscribed INTEGER NOT NULL DEFAULT 0,
+    created_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS sessions (
+    id SERIAL PRIMARY KEY,
+    user_id INTEGER NOT NULL REFERENCES users(id),
+    token_hash TEXT NOT NULL UNIQUE,
+    expires_at TEXT NOT NULL,
+    created_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS auth_tokens (
+    id SERIAL PRIMARY KEY,
+    user_id INTEGER NOT NULL REFERENCES users(id),
+    purpose TEXT NOT NULL,
+    token_hash TEXT NOT NULL UNIQUE,
+    expires_at TEXT NOT NULL,
+    used_at TEXT,
+    created_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS outbox (
+    id SERIAL PRIMARY KEY,
+    user_id INTEGER,
+    to_email TEXT NOT NULL,
+    subject TEXT NOT NULL,
+    body TEXT NOT NULL,
+    kind TEXT NOT NULL DEFAULT 'info',
+    sent INTEGER NOT NULL DEFAULT 0,
+    created_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS usage_counters (
+    user_id INTEGER NOT NULL,
+    month TEXT NOT NULL,
+    gemini_calls INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY (user_id, month)
+);
 """
 
 
@@ -134,6 +222,23 @@ def translate_placeholders(sql):
     return sql.replace("?", "%s")
 
 
+# Columns added in Phase 2. CREATE TABLE IF NOT EXISTS does not alter
+# tables that already exist on the live database, so these are applied
+# additively at Store init when missing. Defaults keep old rows valid;
+# unowned rows are claimed by the bootstrap owner at startup.
+EXTRA_COLUMNS = {
+    "sites": {
+        "user_id": "INTEGER",
+        "permission_confirmed": "INTEGER NOT NULL DEFAULT 0",
+        "test_door": "TEXT DEFAULT 'none'",
+        "staging_url": "TEXT DEFAULT ''",
+        "cred_ciphertext": "TEXT DEFAULT ''",
+    },
+    "runs": {"user_id": "INTEGER"},
+    "reports": {"user_id": "INTEGER"},
+}
+
+
 def now_iso():
     return datetime.now(timezone.utc).isoformat(timespec="seconds")
 
@@ -152,6 +257,7 @@ class Store:
                 if statement:
                     self.conn.execute(statement)
             self.conn.commit()
+            self._ensure_extra_columns()
         else:
             self.backend = "sqlite"
             if db_path is None:
@@ -163,6 +269,7 @@ class Store:
             self.conn.row_factory = sqlite3.Row
             self.conn.executescript(SQLITE_SCHEMA)
             self.conn.commit()
+            self._ensure_extra_columns()
 
     def _execute(self, sql, params=()):
         if self.backend == "postgres":
@@ -185,20 +292,34 @@ class Store:
     def _fetchall(self, sql, params=()):
         return [dict(r) for r in self._execute(sql, params).fetchall()]
 
-    def add_site(self, name, base_url, owner_note=""):
+    def add_site(self, name, base_url, owner_note="", user_id=None,
+                 permission_confirmed=0, test_door="none", staging_url="",
+                 cred_ciphertext=""):
         return self._insert(
-            "INSERT INTO sites (name, base_url, owner_note, created_at) VALUES (?, ?, ?, ?)",
-            (name, base_url, owner_note, now_iso()),
+            "INSERT INTO sites (name, base_url, owner_note, created_at, user_id,"
+            " permission_confirmed, test_door, staging_url, cred_ciphertext)"
+            " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            (name, base_url, owner_note, now_iso(), user_id,
+             permission_confirmed, test_door, staging_url, cred_ciphertext),
         )
 
-    def get_site(self, site_id):
-        return self._fetchone("SELECT * FROM sites WHERE id = ?", (site_id,))
+    def get_site(self, site_id, user_id=None):
+        if user_id is None:
+            return self._fetchone("SELECT * FROM sites WHERE id = ?", (site_id,))
+        return self._fetchone(
+            "SELECT * FROM sites WHERE id = ? AND user_id = ?", (site_id, user_id))
 
-    def find_site_by_url(self, base_url):
-        return self._fetchone("SELECT * FROM sites WHERE base_url = ?", (base_url,))
+    def find_site_by_url(self, base_url, user_id=None):
+        if user_id is None:
+            return self._fetchone("SELECT * FROM sites WHERE base_url = ?", (base_url,))
+        return self._fetchone(
+            "SELECT * FROM sites WHERE base_url = ? AND user_id = ?", (base_url, user_id))
 
-    def list_sites(self):
-        return self._fetchall("SELECT * FROM sites ORDER BY id")
+    def list_sites(self, user_id=None):
+        if user_id is None:
+            return self._fetchall("SELECT * FROM sites ORDER BY id")
+        return self._fetchall(
+            "SELECT * FROM sites WHERE user_id = ? ORDER BY id", (user_id,))
 
     def add_journey(self, site_id, name, steps, test_account_ref=""):
         return self._insert(
@@ -213,14 +334,29 @@ class Store:
         )
         self.conn.commit()
 
-    def get_journey(self, journey_id):
-        row = self._fetchone("SELECT * FROM journeys WHERE id = ?", (journey_id,))
+    def get_journey(self, journey_id, user_id=None):
+        if user_id is None:
+            row = self._fetchone("SELECT * FROM journeys WHERE id = ?", (journey_id,))
+        else:
+            row = self._fetchone(
+                "SELECT j.* FROM journeys j JOIN sites s ON s.id = j.site_id"
+                " WHERE j.id = ? AND s.user_id = ?", (journey_id, user_id))
         if not row:
             return None
         return self._journey_row(row)
 
-    def list_journeys(self, site_id=None):
-        if site_id:
+    def list_journeys(self, site_id=None, user_id=None):
+        if user_id is not None:
+            if site_id:
+                rows = self._fetchall(
+                    "SELECT j.* FROM journeys j JOIN sites s ON s.id = j.site_id"
+                    " WHERE j.site_id = ? AND s.user_id = ? ORDER BY j.id",
+                    (site_id, user_id))
+            else:
+                rows = self._fetchall(
+                    "SELECT j.* FROM journeys j JOIN sites s ON s.id = j.site_id"
+                    " WHERE s.user_id = ? ORDER BY j.id", (user_id,))
+        elif site_id:
             rows = self._fetchall("SELECT * FROM journeys WHERE site_id = ? ORDER BY id", (site_id,))
         else:
             rows = self._fetchall("SELECT * FROM journeys ORDER BY id")
@@ -241,10 +377,24 @@ class Store:
         return data
 
     def start_run(self, site_id, journey_id=None, status="running"):
+        owner_id = None
+        if site_id is not None:
+            site = self.get_site(site_id)
+            if site:
+                owner_id = site.get("user_id")
         return self._insert(
-            "INSERT INTO runs (journey_id, site_id, started_at, status) VALUES (?, ?, ?, ?)",
-            (journey_id, site_id, now_iso(), status),
+            "INSERT INTO runs (journey_id, site_id, started_at, status, user_id)"
+            " VALUES (?, ?, ?, ?, ?)",
+            (journey_id, site_id, now_iso(), status, owner_id),
         )
+
+    def start_existing_run(self, run_id):
+        """Move a queued run to running, keeping its row. Used by the
+        scheduler, which queues first and executes second."""
+        self._execute(
+            "UPDATE runs SET status = 'running', started_at = ? WHERE id = ?",
+            (now_iso(), run_id))
+        self.conn.commit()
 
     def queue_run(self, site_id, journey_id=None):
         """Record a run as queued without executing it. Used in deployed
@@ -280,13 +430,19 @@ class Store:
         return self._fetchall(
             "SELECT * FROM failures WHERE run_id = ? ORDER BY id", (run_id,))
 
-    def list_all_failures(self, limit=200):
+    def list_all_failures(self, limit=200, user_id=None):
+        if user_id is None:
+            return self._fetchall(
+                "SELECT f.*, r.site_id AS site_id, r.journey_id AS journey_id, "
+                "r.started_at AS run_started_at FROM failures f "
+                "JOIN runs r ON r.id = f.run_id ORDER BY f.id DESC LIMIT ?", (limit,))
         return self._fetchall(
             "SELECT f.*, r.site_id AS site_id, r.journey_id AS journey_id, "
             "r.started_at AS run_started_at FROM failures f "
-            "JOIN runs r ON r.id = f.run_id ORDER BY f.id DESC LIMIT ?", (limit,))
+            "JOIN runs r ON r.id = f.run_id WHERE r.user_id = ? "
+            "ORDER BY f.id DESC LIMIT ?", (user_id, limit))
 
-    def recurring_failures(self, threshold=3):
+    def recurring_failures(self, threshold=3, user_id=None):
         """Failures that repeat across the last `threshold` consecutive
         runs of the same journey, escalated with their first seen date.
 
@@ -294,8 +450,13 @@ class Store:
         first_seen, streak (number of consecutive runs).
         """
         out = []
-        journey_ids = [r["journey_id"] for r in self._fetchall(
-            "SELECT DISTINCT journey_id FROM runs WHERE journey_id IS NOT NULL")]
+        if user_id is None:
+            journey_ids = [r["journey_id"] for r in self._fetchall(
+                "SELECT DISTINCT journey_id FROM runs WHERE journey_id IS NOT NULL")]
+        else:
+            journey_ids = [r["journey_id"] for r in self._fetchall(
+                "SELECT DISTINCT journey_id FROM runs WHERE journey_id IS NOT NULL"
+                " AND user_id = ?", (user_id,))]
         for journey_id in journey_ids:
             runs = self._fetchall(
                 "SELECT * FROM runs WHERE journey_id = ? ORDER BY id DESC LIMIT ?",
@@ -321,22 +482,260 @@ class Store:
                 })
         return out
 
-    def add_report(self, run_id, title, body, status="draft"):
+    def add_report(self, run_id, title, body, status="draft", user_id=None):
+        if user_id is None and run_id is not None:
+            run = self._fetchone("SELECT user_id FROM runs WHERE id = ?", (run_id,))
+            if run:
+                user_id = run.get("user_id")
         return self._insert(
-            "INSERT INTO reports (run_id, title, body, status, created_at) VALUES (?, ?, ?, ?, ?)",
-            (run_id, title, body, status, now_iso()),
+            "INSERT INTO reports (run_id, title, body, status, created_at, user_id)"
+            " VALUES (?, ?, ?, ?, ?, ?)",
+            (run_id, title, body, status, now_iso(), user_id),
         )
 
-    def get_report(self, report_id):
-        return self._fetchone("SELECT * FROM reports WHERE id = ?", (report_id,))
+    def get_report(self, report_id, user_id=None):
+        if user_id is None:
+            return self._fetchone("SELECT * FROM reports WHERE id = ?", (report_id,))
+        return self._fetchone(
+            "SELECT * FROM reports WHERE id = ? AND user_id = ?", (report_id, user_id))
 
-    def list_reports(self):
-        return self._fetchall("SELECT * FROM reports ORDER BY id DESC")
-
-    def list_runs(self, limit=50):
+    def list_reports(self, user_id=None):
+        if user_id is None:
+            return self._fetchall("SELECT * FROM reports ORDER BY id DESC")
         return self._fetchall(
-            "SELECT * FROM runs ORDER BY id DESC LIMIT ?", (limit,))
+            "SELECT * FROM reports WHERE user_id = ? ORDER BY id DESC", (user_id,))
+
+    def list_runs(self, limit=50, user_id=None):
+        if user_id is None:
+            return self._fetchall(
+                "SELECT * FROM runs ORDER BY id DESC LIMIT ?", (limit,))
+        return self._fetchall(
+            "SELECT * FROM runs WHERE user_id = ? ORDER BY id DESC LIMIT ?",
+            (user_id, limit))
 
     def last_run_for_site(self, site_id):
         return self._fetchone(
             "SELECT * FROM runs WHERE site_id = ? ORDER BY id DESC LIMIT 1", (site_id,))
+
+    # ---- Phase 2: users, sessions, tokens, outbox, usage, ownership ----
+
+    def _ensure_extra_columns(self):
+        for table, columns in EXTRA_COLUMNS.items():
+            if self.backend == "postgres":
+                existing = {r["column_name"] for r in self._fetchall(
+                    "SELECT column_name FROM information_schema.columns"
+                    " WHERE table_name = ?", (table,))}
+            else:
+                existing = {r["name"] for r in self._execute(
+                    f"PRAGMA table_info({table})").fetchall()}
+            for name, ddl in columns.items():
+                if name not in existing:
+                    self._execute(f"ALTER TABLE {table} ADD COLUMN {name} {ddl}")
+            self.conn.commit()
+
+    def count_users(self):
+        row = self._fetchone("SELECT COUNT(*) AS n FROM users")
+        return row["n"] if row else 0
+
+    def create_user(self, email, password_hash, verified=0, timezone="UTC", run_hour=3):
+        return self._insert(
+            "INSERT INTO users (email, password_hash, verified, timezone, run_hour, created_at)"
+            " VALUES (?, ?, ?, ?, ?, ?)",
+            (email, password_hash, verified, timezone, run_hour, now_iso()))
+
+    def get_user(self, user_id):
+        if user_id is None:
+            return None
+        return self._fetchone("SELECT * FROM users WHERE id = ?", (user_id,))
+
+    def get_user_by_email(self, email):
+        return self._fetchone(
+            "SELECT * FROM users WHERE email = ?", (str(email).strip().lower(),))
+
+    def list_users(self):
+        return self._fetchall("SELECT * FROM users ORDER BY id")
+
+    def set_user_verified(self, user_id):
+        self._execute("UPDATE users SET verified = 1 WHERE id = ?", (user_id,))
+        self.conn.commit()
+
+    def update_user_password(self, user_id, password_hash):
+        self._execute(
+            "UPDATE users SET password_hash = ? WHERE id = ?", (password_hash, user_id))
+        self.conn.commit()
+
+    def update_user_settings(self, user_id, timezone=None, run_hour=None,
+                             alerts_enabled=None, summary_enabled=None,
+                             unsubscribed=None):
+        user = self.get_user(user_id)
+        if not user:
+            return
+        self._execute(
+            "UPDATE users SET timezone = ?, run_hour = ?, alerts_enabled = ?,"
+            " summary_enabled = ?, unsubscribed = ? WHERE id = ?",
+            (timezone if timezone is not None else user["timezone"],
+             run_hour if run_hour is not None else user["run_hour"],
+             alerts_enabled if alerts_enabled is not None else user["alerts_enabled"],
+             summary_enabled if summary_enabled is not None else user["summary_enabled"],
+             unsubscribed if unsubscribed is not None else user["unsubscribed"],
+             user_id))
+        self.conn.commit()
+
+    def delete_user(self, user_id):
+        """Remove a user and everything they own. Order matters: child
+        rows first, then the user row itself."""
+        run_ids = [r["id"] for r in self._fetchall(
+            "SELECT id FROM runs WHERE user_id = ?", (user_id,))]
+        for run_id in run_ids:
+            self._execute("DELETE FROM failures WHERE run_id = ?", (run_id,))
+            self._execute("DELETE FROM reports WHERE run_id = ?", (run_id,))
+        self._execute("DELETE FROM reports WHERE user_id = ?", (user_id,))
+        self._execute("DELETE FROM runs WHERE user_id = ?", (user_id,))
+        site_ids = [s["id"] for s in self._fetchall(
+            "SELECT id FROM sites WHERE user_id = ?", (user_id,))]
+        for site_id in site_ids:
+            self._execute("DELETE FROM journeys WHERE site_id = ?", (site_id,))
+        self._execute("DELETE FROM sites WHERE user_id = ?", (user_id,))
+        self._execute("DELETE FROM sessions WHERE user_id = ?", (user_id,))
+        self._execute("DELETE FROM auth_tokens WHERE user_id = ?", (user_id,))
+        self._execute("DELETE FROM outbox WHERE user_id = ?", (user_id,))
+        self._execute("DELETE FROM usage_counters WHERE user_id = ?", (user_id,))
+        self._execute("DELETE FROM users WHERE id = ?", (user_id,))
+        self.conn.commit()
+
+    def create_session(self, user_id, token_hash, expires_at):
+        return self._insert(
+            "INSERT INTO sessions (user_id, token_hash, expires_at, created_at)"
+            " VALUES (?, ?, ?, ?)",
+            (user_id, token_hash, expires_at, now_iso()))
+
+    def get_session(self, token_hash):
+        return self._fetchone(
+            "SELECT * FROM sessions WHERE token_hash = ?", (token_hash,))
+
+    def delete_session(self, token_hash):
+        self._execute("DELETE FROM sessions WHERE token_hash = ?", (token_hash,))
+        self.conn.commit()
+
+    def delete_user_sessions(self, user_id):
+        self._execute("DELETE FROM sessions WHERE user_id = ?", (user_id,))
+        self.conn.commit()
+
+    def create_auth_token(self, user_id, purpose, token_hash, expires_at):
+        return self._insert(
+            "INSERT INTO auth_tokens (user_id, purpose, token_hash, expires_at, created_at)"
+            " VALUES (?, ?, ?, ?, ?)",
+            (user_id, purpose, token_hash, expires_at, now_iso()))
+
+    def get_auth_token(self, token_hash, purpose):
+        return self._fetchone(
+            "SELECT * FROM auth_tokens WHERE token_hash = ? AND purpose = ?",
+            (token_hash, purpose))
+
+    def mark_auth_token_used(self, token_id):
+        self._execute(
+            "UPDATE auth_tokens SET used_at = ? WHERE id = ?", (now_iso(), token_id))
+        self.conn.commit()
+
+    def add_outbox(self, to_email, subject, body, kind="info", user_id=None, sent=0):
+        return self._insert(
+            "INSERT INTO outbox (user_id, to_email, subject, body, kind, sent, created_at)"
+            " VALUES (?, ?, ?, ?, ?, ?, ?)",
+            (user_id, to_email, subject, body, kind, sent, now_iso()))
+
+    def mark_outbox_sent(self, outbox_id):
+        self._execute("UPDATE outbox SET sent = 1 WHERE id = ?", (outbox_id,))
+        self.conn.commit()
+
+    def latest_outbox_for(self, email, kind=None):
+        if kind:
+            return self._fetchone(
+                "SELECT * FROM outbox WHERE to_email = ? AND kind = ?"
+                " ORDER BY id DESC LIMIT 1", (email, kind))
+        return self._fetchone(
+            "SELECT * FROM outbox WHERE to_email = ? ORDER BY id DESC LIMIT 1", (email,))
+
+    def list_outbox(self, user_id=None, limit=50):
+        if user_id is None:
+            return self._fetchall("SELECT * FROM outbox ORDER BY id DESC LIMIT ?", (limit,))
+        return self._fetchall(
+            "SELECT * FROM outbox WHERE user_id = ? ORDER BY id DESC LIMIT ?",
+            (user_id, limit))
+
+    def get_gemini_calls(self, user_id, month):
+        row = self._fetchone(
+            "SELECT gemini_calls FROM usage_counters WHERE user_id = ? AND month = ?",
+            (user_id, month))
+        return row["gemini_calls"] if row else 0
+
+    def increment_gemini_calls(self, user_id, month):
+        current = self.get_gemini_calls(user_id, month)
+        if current == 0 and not self._fetchone(
+                "SELECT user_id FROM usage_counters WHERE user_id = ? AND month = ?",
+                (user_id, month)):
+            self._insert(
+                "INSERT INTO usage_counters (user_id, month, gemini_calls) VALUES (?, ?, 1)",
+                (user_id, month))
+        else:
+            self._execute(
+                "UPDATE usage_counters SET gemini_calls = gemini_calls + 1"
+                " WHERE user_id = ? AND month = ?", (user_id, month))
+            self.conn.commit()
+        return current + 1
+
+    def assign_site_owner(self, site_id, user_id):
+        self._execute("UPDATE sites SET user_id = ? WHERE id = ?", (user_id, site_id))
+        self.conn.commit()
+
+    def assign_unowned(self, user_id):
+        """Claim every legacy row that has no owner yet. Used once at
+        bootstrap so the Phase 1 live data lands with the owner."""
+        counts = {}
+        for table in ("sites", "runs", "reports"):
+            cur = self._execute(
+                f"UPDATE {table} SET user_id = ? WHERE user_id IS NULL", (user_id,))
+            counts[table] = cur.rowcount
+        self.conn.commit()
+        return counts
+
+    def update_site_access(self, site_id, permission_confirmed=None, test_door=None,
+                           staging_url=None, cred_ciphertext=None):
+        site = self.get_site(site_id)
+        if not site:
+            return
+        self._execute(
+            "UPDATE sites SET permission_confirmed = ?, test_door = ?,"
+            " staging_url = ?, cred_ciphertext = ? WHERE id = ?",
+            (permission_confirmed if permission_confirmed is not None
+             else site.get("permission_confirmed", 0),
+             test_door if test_door is not None else site.get("test_door", "none"),
+             staging_url if staging_url is not None else site.get("staging_url", ""),
+             cred_ciphertext if cred_ciphertext is not None
+             else site.get("cred_ciphertext", ""),
+             site_id))
+        self.conn.commit()
+
+    def count_sites(self, user_id):
+        row = self._fetchone(
+            "SELECT COUNT(*) AS n FROM sites WHERE user_id = ?", (user_id,))
+        return row["n"] if row else 0
+
+    def count_runs_since(self, user_id, since_iso):
+        row = self._fetchone(
+            "SELECT COUNT(*) AS n FROM runs WHERE user_id = ? AND started_at >= ?",
+            (user_id, since_iso))
+        return row["n"] if row else 0
+
+    def export_user_data(self, user_id):
+        """Everything the Watchdog holds for one user, as plain data."""
+        sites = self.list_sites(user_id)
+        journeys = self.list_journeys(user_id=user_id)
+        runs = self.list_runs(limit=100000, user_id=user_id)
+        failures = self.list_all_failures(limit=100000, user_id=user_id)
+        reports = self.list_reports(user_id=user_id)
+        user = self.get_user(user_id) or {}
+        account = {k: user.get(k) for k in
+                   ("id", "email", "verified", "timezone", "run_hour",
+                    "alerts_enabled", "summary_enabled", "unsubscribed", "created_at")}
+        return {"account": account, "sites": sites, "journeys": journeys,
+                "runs": runs, "failures": failures, "reports": reports}

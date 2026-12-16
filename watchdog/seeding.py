@@ -24,13 +24,15 @@ def _ensure_journey(store, site_id, journey):
     return journey_id, True
 
 
-def _ensure_site(store, name, url, note, journeys):
+def _ensure_site(store, name, url, note, journeys, user_id=None):
     site = store.find_site_by_url(url)
     created = False
     if site:
         site_id = site["id"]
+        if user_id is not None and not site.get("user_id"):
+            store.assign_site_owner(site_id, user_id)
     else:
-        site_id = store.add_site(name, url, note)
+        site_id = store.add_site(name, url, note, user_id=user_id)
         created = True
     added = 0
     for journey in journeys:
@@ -39,27 +41,31 @@ def _ensure_site(store, name, url, note, journeys):
     return site_id, created, added
 
 
-def seed_sevayu(store):
+def seed_sevayu(store, user_id=None):
     return _ensure_site(store, "Sevayu patient app", SEVAYU_URL,
                         "Public keyless demo, fictional patients only",
-                        ALL_SEVAYU_JOURNEYS)
+                        ALL_SEVAYU_JOURNEYS, user_id=user_id)
 
 
-def seed_all(store):
-    """Seed every version 1 site. Returns a list of summary lines."""
+def seed_all(store, user_id=None):
+    """Seed every version 1 site. Returns a list of summary lines.
+
+    With user_id, the seeded sites belong to that user (the bootstrap
+    owner). Existing unowned sites are claimed, not duplicated."""
     lines = []
-    site_id, created, added = seed_sevayu(store)
+    site_id, created, added = seed_sevayu(store, user_id=user_id)
     lines.append(f"Sevayu patient app: site {site_id} "
                  f"({'added' if created else 'already present'}), {added} journey(s) added")
     site_id, created, added = _ensure_site(
         store, "Sevayu clinic dashboard", SEVAYU_DASHBOARD_URL,
-        "Public demo surface, no staff sign in", [SEVAYU_DASHBOARD_JOURNEY])
+        "Public demo surface, no staff sign in", [SEVAYU_DASHBOARD_JOURNEY],
+        user_id=user_id)
     lines.append(f"Sevayu clinic dashboard: site {site_id} "
                  f"({'added' if created else 'already present'}), {added} journey(s) added")
     site_id, created, added = _ensure_site(
         store, "Mini Yuga store (fixture)", MINI_YUGA_FIXTURE_URL,
         "Local fixture: the live store is a Muse web artifact with no public URL",
-        ALL_MINI_YUGA_JOURNEYS)
+        ALL_MINI_YUGA_JOURNEYS, user_id=user_id)
     lines.append(f"Mini Yuga fixture: site {site_id} "
                  f"({'added' if created else 'already present'}), {added} journey(s) added")
     return lines
