@@ -85,7 +85,9 @@ def cmd_run_due(store, args):
     for line in summary["details"]:
         print(line)
     print(f"run-due: {summary['users_due']} user(s) due, "
-          f"{summary['runs']} run(s), {summary['failures']} failure(s)")
+          f"{summary['runs']} run(s), {summary['failures']} failure(s), "
+          f"{summary.get('queued_drained', 0)} queued run(s) drained, "
+          f"{summary.get('queued_failures', 0)} of them failed")
     return 0
 
 

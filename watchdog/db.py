@@ -19,6 +19,7 @@ RETURNING id on Postgres).
 import json
 import os
 import sqlite3
+import threading
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -245,6 +246,12 @@ def now_iso():
 
 class Store:
     def __init__(self, db_path=None, database_url=None):
+        # One connection is shared by the web service and by the
+        # scheduler's worker threads. Neither sqlite3 nor psycopg
+        # connections tolerate concurrent statements, so every
+        # statement (and every execute plus fetch pair) runs under
+        # this lock; cursors themselves are per call objects.
+        self._lock = threading.RLock()
         url = database_url if database_url is not None else database_url_from_env()
         if is_postgres_url(url):
             self.backend = "postgres"
@@ -272,25 +279,29 @@ class Store:
             self._ensure_extra_columns()
 
     def _execute(self, sql, params=()):
-        if self.backend == "postgres":
-            return self.conn.execute(translate_placeholders(sql), params)
-        return self.conn.execute(sql, params)
+        with self._lock:
+            if self.backend == "postgres":
+                return self.conn.execute(translate_placeholders(sql), params)
+            return self.conn.execute(sql, params)
 
     def _insert(self, sql, params=()):
-        if self.backend == "postgres":
-            row = self._execute(sql + " RETURNING id", params).fetchone()
+        with self._lock:
+            if self.backend == "postgres":
+                row = self._execute(sql + " RETURNING id", params).fetchone()
+                self.conn.commit()
+                return row["id"]
+            cur = self._execute(sql, params)
             self.conn.commit()
-            return row["id"]
-        cur = self._execute(sql, params)
-        self.conn.commit()
-        return cur.lastrowid
+            return cur.lastrowid
 
     def _fetchone(self, sql, params=()):
-        row = self._execute(sql, params).fetchone()
-        return dict(row) if row else None
+        with self._lock:
+            row = self._execute(sql, params).fetchone()
+            return dict(row) if row else None
 
     def _fetchall(self, sql, params=()):
-        return [dict(r) for r in self._execute(sql, params).fetchall()]
+        with self._lock:
+            return [dict(r) for r in self._execute(sql, params).fetchall()]
 
     def add_site(self, name, base_url, owner_note="", user_id=None,
                  permission_confirmed=0, test_door="none", staging_url="",
@@ -401,6 +412,16 @@ class Store:
         mode, where the browser runner is a separate worker and the web
         service must not launch browsers inside request handling."""
         return self.start_run(site_id, journey_id, status="queued")
+
+    def list_queued_runs(self, limit=500):
+        """Runs waiting for a worker, oldest first. The scheduler's
+        queue drain executes these rows in place."""
+        return self._fetchall(
+            "SELECT * FROM runs WHERE status = 'queued' ORDER BY id ASC LIMIT ?",
+            (limit,))
+
+    def get_run(self, run_id):
+        return self._fetchone("SELECT * FROM runs WHERE id = ?", (run_id,))
 
     def finish_run(self, run_id, status, duration_ms, attempt_count=1):
         self._execute(
