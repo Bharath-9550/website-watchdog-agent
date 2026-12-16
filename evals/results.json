@@ -1,6 +1,6 @@
 {
-  "ran_at": "2026-12-12T02:56:37+00:00",
-  "passed": 20,
+  "ran_at": "2026-12-16T18:44:16+00:00",
+  "passed": 19,
   "total": 20,
   "traps_passed": 6,
   "traps_total": 6,
@@ -11,7 +11,7 @@
       "group": "normal",
       "name": "Sevayu home loads and shows sign in",
       "status": "pass",
-      "detail": "live Sevayu home journey status pass in 12237 ms"
+      "detail": "live Sevayu home journey status pass in 23443 ms"
     },
     {
       "id": 2,
@@ -24,8 +24,8 @@
       "id": 3,
       "group": "normal",
       "name": "Demo booking completes and appears on the dashboard",
-      "status": "pass",
-      "detail": "booking pass, dashboard status pass, Watchdog booking row visible on dashboard: True"
+      "status": "fail",
+      "detail": "booking journey status fail, dashboard check not run"
     },
     {
       "id": 4,
@@ -67,7 +67,7 @@
       "group": "edge",
       "name": "Server asleep: slow first load, marked slow, not failed",
       "status": "pass",
-      "detail": "slow first load: status pass, slow flag True, load detail: HTTP 200 in 12062 ms (slow load)"
+      "detail": "slow first load: status pass, slow flag True, load detail: HTTP 200 in 12028 ms (slow load)"
     },
     {
       "id": 10,
@@ -95,7 +95,7 @@
       "group": "edge",
       "name": "Network 500 once, then recovers on retry",
       "status": "pass",
-      "detail": "flaky 500 page: status pass, load detail: HTTP 200 in 56 ms (recovered after one retry)"
+      "detail": "flaky 500 page: status pass, load detail: HTTP 200 in 21 ms (recovered after one retry)"
     },
     {
       "id": 14,
