@@ -5,7 +5,7 @@ import time
 from datetime import datetime, timezone
 from pathlib import Path
 
-from . import checker, diagnosis, reporting
+from . import checker, diagnosis, reporting, storage
 from .storage import DATA_DIR, DRAFTS_DIR, REPORTS_DIR, SCREENSHOTS_DIR
 
 __all__ = ["DATA_DIR", "DRAFTS_DIR", "REPORTS_DIR", "SCREENSHOTS_DIR",
@@ -104,6 +104,13 @@ def run_site_check(store, site, journey=None, headless=True, run_id=None):
     report_id = store.add_report(run_id, f"Watchdog report for {site['name']}, run {run_id}", body)
     report_file = REPORTS_DIR / f"report-run-{run_id}.md"
     report_file.write_text(body, encoding="utf-8")
+    if storage.s3_enabled():
+        # The worker and the web service are different machines in the
+        # deployment, and the web disk is temporary: copy the evidence
+        # to the bucket so the report page can serve it later. A failed
+        # upload never fails the run.
+        storage.save_evidence_file("screenshots", screenshot_path)
+        storage.save_evidence_file("reports", report_file)
     if result["status"] != "pass" and owner_id:
         try:
             from . import notify

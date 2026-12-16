@@ -29,7 +29,7 @@ from fastapi import FastAPI, Form, HTTPException, Request
 from fastapi.responses import (FileResponse, HTMLResponse, JSONResponse,
                                PlainTextResponse, RedirectResponse, Response)
 
-from . import auth, crypto, notify, onboarding, security
+from . import auth, crypto, notify, onboarding, security, storage
 from .db import Store
 from .runner import DATA_DIR, DRAFTS_DIR, SCREENSHOTS_DIR, morning_summary, run_site_check
 from .seeding import seed_all
@@ -627,6 +627,13 @@ def view_report(request: Request, report_id: int):
 def view_screenshot(name: str):
     if "/" in name or "\\" in name or ".." in name:
         raise HTTPException(status_code=400, detail="bad name")
+    if storage.s3_enabled():
+        # The screenshot was written by a worker on another machine;
+        # serve the bucket copy (get_evidence falls back to local).
+        data = storage.get_evidence("screenshots", name)
+        if data is not None:
+            return Response(content=data, media_type="image/png")
+        raise HTTPException(status_code=404, detail="screenshot not found")
     path = SCREENSHOTS_DIR / name
     if not path.exists():
         raise HTTPException(status_code=404, detail="screenshot not found")
