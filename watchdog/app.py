@@ -390,6 +390,25 @@ keys. You may only watch sites you own or have written permission to test.</p>
                          "language report every morning.")
 
 
+EVIDENCE_PAUSED_NOTICE = (
+    "Evidence uploads are paused at the monthly budget. Screenshots and "
+    "report files are being kept on local disk. Raise "
+    "WATCHDOG_EVIDENCE_BUDGET_BYTES or WATCHDOG_EVIDENCE_BUDGET_OPS, or "
+    "wait for the monthly reset, to resume.")
+
+
+def evidence_pause_notice(store):
+    """The evidence budget stop banner, or an empty string while
+    uploads are flowing. The stop state is derived from the stored
+    monthly counters, so it persists across restarts."""
+    try:
+        if storage.evidence_budget_status(store)["stopped"]:
+            return f"<div class='notice'>{EVIDENCE_PAUSED_NOTICE}</div>"
+    except Exception:
+        pass
+    return ""
+
+
 @app.get("/", response_class=HTMLResponse)
 def dashboard(request: Request):
     user = current_user(request)
@@ -457,7 +476,8 @@ def dashboard(request: Request):
 <p>Add your website, confirm it is yours to test, pick a journey template or
 write simple steps, and optionally save a test account for sign in journeys.</p>
 <div class="cta-row"><a class="cta" href="/sites/new">Add a site</a></div></section>"""
-    body = (f"<div class='stats'>{stat_cards}</div>"
+    body = (evidence_pause_notice(store)
+            + f"<div class='stats'>{stat_cards}</div>"
             + "".join(blocks) + add_form
             + "<section class='card'><h2>Recent reports</h2>"
             f"<ul class='reports-list'>{report_items}</ul></section>")
@@ -650,7 +670,8 @@ def view_summary(request: Request):
                  "summary is recorded, not sent." if notify.email_mode() == "draft"
                  else "Email is configured and summaries are sent when enabled "
                       "in your account settings.")
-    body = (f"<div class='doc'><pre>{html.escape(text)}</pre></div>"
+    body = (evidence_pause_notice(get_store())
+            + f"<div class='doc'><pre>{html.escape(text)}</pre></div>"
             f"<p class='meta'>{mode_note} <a href='/draft'>View the latest draft</a></p>")
     return page("Morning summary", body, active="/summary", user=user,
                 subtitle="What ran last night, what passed, and what broke.")
