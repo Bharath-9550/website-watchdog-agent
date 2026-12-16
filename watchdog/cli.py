@@ -55,6 +55,15 @@ def cmd_seed_all(store, args):
         print(line)
 
 
+def cmd_cleanup_eval_fixtures(store, args):
+    removed = store.delete_eval_fixture_sites()
+    if removed:
+        print("Removed eval fixture sites: " + ", ".join(removed))
+    else:
+        print("No eval fixture sites found.")
+    return 0
+
+
 def cmd_run_all(store, args):
     """Run every seeded journey once. Used by the nightly schedule.
 
@@ -141,6 +150,7 @@ def main(argv=None):
     sub = parser.add_subparsers(dest="command", required=True)
     sub.add_parser("seed-sevayu")
     sub.add_parser("seed-all")
+    sub.add_parser("cleanup-eval-fixtures")
     sub.add_parser("run-all")
     sub.add_parser("run-due")
     sub.add_parser("evals")
@@ -163,6 +173,7 @@ def main(argv=None):
         "seed-all": cmd_seed_all,
         "add-site": cmd_add_site,
         "run": cmd_run,
+        "cleanup-eval-fixtures": cmd_cleanup_eval_fixtures,
         "run-all": cmd_run_all,
         "run-due": cmd_run_due,
         "list-runs": cmd_list_runs,

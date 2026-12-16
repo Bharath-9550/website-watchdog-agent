@@ -29,6 +29,16 @@ from .journeys_sevayu import (SEVAYU_BOOKING_JOURNEY, SEVAYU_DASHBOARD_JOURNEY,
 from .runner import morning_summary, run_site_check
 
 BASE_DIR = Path(__file__).resolve().parent.parent
+
+
+def eval_store(tmp_dir):
+    """Eval data must never reach the production database.
+
+    Passing an explicit empty database_url forces the throwaway SQLite
+    file even when DATABASE_URL points at Neon in the environment, as
+    it does in the nightly workflow.
+    """
+    return Store(Path(tmp_dir) / "eval.db", database_url="")
 EVALS_DIR = BASE_DIR / "evals"
 FIXTURE_NOTE = "run against the local store fixture: the live Mini Yuga store has no public URL"
 
@@ -111,7 +121,7 @@ class EvalRunner:
 
     def case8(self):
         with tempfile.TemporaryDirectory() as tmp:
-            store = Store(Path(tmp) / "eval.db")
+            store = eval_store(tmp)
             site_id = store.add_site("Fixture store", f"{self.base}/store.html")
             site = store.get_site(site_id)
             _run_id, result, _report_id = run_site_check(store, site)
@@ -240,7 +250,7 @@ class EvalRunner:
 
     def case20(self):
         with tempfile.TemporaryDirectory() as tmp:
-            store = Store(Path(tmp) / "eval.db")
+            store = eval_store(tmp)
             site_id = store.add_site("Recurring fixture", "http://127.0.0.1/none")
             journey_id = store.add_journey(site_id, "Recurring journey", [])
             dates = ["2026-12-08T07:00:00+00:00", "2026-12-09T07:00:00+00:00",

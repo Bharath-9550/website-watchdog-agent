@@ -22,6 +22,7 @@ import sqlite3
 import threading
 from datetime import datetime, timezone
 from pathlib import Path
+from urllib.parse import urlparse
 
 SQLITE_SCHEMA = """
 CREATE TABLE IF NOT EXISTS sites (
@@ -615,6 +616,39 @@ class Store:
              unsubscribed if unsubscribed is not None else user["unsubscribed"],
              user_id))
         self.conn.commit()
+
+    def delete_eval_fixture_sites(self):
+        """Remove eval fixture rows that leaked into a live database.
+
+        Exact match only: the two site names the eval suite creates,
+        on a loopback URL. The seeded Mini Yuga fixture site has a
+        different name and is never touched, and neither is any real
+        customer site. Returns the removed site names.
+        """
+        removed = []
+        for site in self.list_sites():
+            if site["name"] not in ("Fixture store", "Recurring fixture"):
+                continue
+            if urlparse(site["base_url"]).hostname not in (
+                    "127.0.0.1", "localhost", "::1"):
+                continue
+            run_ids = [r["id"] for r in self._fetchall(
+                "SELECT id FROM runs WHERE site_id = ?", (site["id"],))]
+            for run_id in run_ids:
+                self._execute(
+                    "DELETE FROM failures WHERE run_id = ?", (run_id,))
+                self._execute(
+                    "DELETE FROM reports WHERE run_id = ?", (run_id,))
+            self._execute(
+                "DELETE FROM runs WHERE site_id = ?", (site["id"],))
+            self._execute(
+                "DELETE FROM journeys WHERE site_id = ?", (site["id"],))
+            self._execute(
+                "DELETE FROM sites WHERE id = ?", (site["id"],))
+            removed.append(site["name"])
+        if removed:
+            self.conn.commit()
+        return removed
 
     def delete_user(self, user_id):
         """Remove a user and everything they own. Order matters: child

@@ -46,6 +46,9 @@ jobs:
           sleep 2
           curl -s -o /dev/null -w "%{http_code}" http://127.0.0.1:8791/store.html
 
+      - name: Remove eval fixture rows from the live database
+        run: python -m watchdog.cli cleanup-eval-fixtures
+
       - name: Seed sites and journeys
         run: python -m watchdog.cli seed-all
 
@@ -62,6 +65,9 @@ jobs:
       - name: Run the eval suite
         id: evals
         continue-on-error: true
+        env:
+          # Evals use a throwaway local database, never production.
+          DATABASE_URL: ""
         run: python -m watchdog.cli evals
 
       - name: Upload reports and evidence
