@@ -18,6 +18,10 @@ chosen purely from the environment:
 2. When any of them is missing, behavior is exactly the local disk
    behavior: files stay under STORAGE_DIR and reads come from disk.
 
+Uploads are also budget capped (see the evidence budget section
+below): R2 has no spending cap of its own, so the Watchdog counts its
+monthly evidence uploads and pauses them well inside the free tier.
+
 The intended provider is Cloudflare R2 (free tier, S3 compatible, no
 egress fees); any S3 compatible endpoint works. The client is a small
 hand written AWS Signature V4 signer over urllib, so no extra
@@ -132,6 +136,99 @@ def evidence_key(kind, name):
     return f"{kind}/{name}"
 
 
+# ---- Evidence upload budget (the R2 spending stop) ----
+#
+# Cloudflare R2 has no native spending cap: past the free tier (10 GB
+# storage, 1M Class A operations a month) it simply bills. So the stop
+# lives here. Successful evidence uploads are counted per calendar
+# month in the store's usage counters, and once either monthly budget
+# below is reached, uploads pause: files stay on local disk, exactly
+# as when S3 is off, until the owner raises the budget or the month
+# resets. Both defaults sit far inside the free limits, and bucket
+# storage is further bounded by the 30 day lifecycle rule recommended
+# in DEPLOY.md.
+
+DEFAULT_EVIDENCE_BUDGET_BYTES = 4 * 1024 * 1024 * 1024  # 4 GB a month
+DEFAULT_EVIDENCE_BUDGET_OPS = 100000  # PUT operations a month
+
+
+def _budget_env(name, default):
+    raw = os.environ.get(name, "").strip()
+    if not raw:
+        return default
+    try:
+        value = int(raw)
+    except ValueError:
+        return default
+    return max(value, 0)
+
+
+def evidence_budget_bytes():
+    return _budget_env("WATCHDOG_EVIDENCE_BUDGET_BYTES",
+                       DEFAULT_EVIDENCE_BUDGET_BYTES)
+
+
+def evidence_budget_ops():
+    return _budget_env("WATCHDOG_EVIDENCE_BUDGET_OPS",
+                       DEFAULT_EVIDENCE_BUDGET_OPS)
+
+
+def evidence_budget_status(store):
+    """Current month's evidence usage against the budgets. The
+    stopped flag is the persistent signal the dashboard shows; it is
+    derived from the stored counters, so it survives restarts and is
+    only ever active while S3 is configured."""
+    usage = store.get_evidence_usage() if store is not None else {"puts": 0, "bytes": 0}
+    budget_bytes = evidence_budget_bytes()
+    budget_ops = evidence_budget_ops()
+    stopped = bool(s3_enabled() and (
+        usage["puts"] >= budget_ops or usage["bytes"] >= budget_bytes))
+    return {
+        "puts": usage["puts"],
+        "bytes": usage["bytes"],
+        "budget_bytes": budget_bytes,
+        "budget_ops": budget_ops,
+        "stopped": stopped,
+    }
+
+
+def evidence_upload(kind, local_path, store=None):
+    """Upload one local evidence file to the bucket, with the monthly
+    budget enforced and counted. Returns one of:
+
+    "uploaded"  the file is in the bucket (and counted, when a store
+                is given)
+    "stopped"   the monthly evidence budget is reached; no upload was
+                attempted and the file stays on local disk
+    "local"     S3 is not configured; local disk behavior, unchanged
+    "missing"   the local file is gone; a quiet no-op
+    "failed"    the upload was attempted and failed; never fatal
+
+    With no store, no budget is enforced and nothing is counted (the
+    legacy helper path). Callers that run uploads in production pass
+    their store so every upload is counted exactly once.
+    """
+    path = Path(local_path)
+    if not s3_enabled():
+        return "local"
+    if not path.exists():
+        return "missing"
+    try:
+        data = path.read_bytes()
+    except OSError:
+        return "missing"
+    if store is not None:
+        usage = store.get_evidence_usage()
+        if (usage["puts"] >= evidence_budget_ops()
+                or usage["bytes"] + len(data) > evidence_budget_bytes()):
+            return "stopped"
+    if not put_evidence(kind, path.name, data):
+        return "failed"
+    if store is not None:
+        store.record_evidence_upload(len(data))
+    return "uploaded"
+
+
 def put_evidence(kind, name, data):
     """Store evidence bytes in the bucket. Returns True on success,
     False when S3 is not configured or the write failed."""
@@ -149,15 +246,10 @@ def put_evidence(kind, name, data):
 def save_evidence_file(kind, local_path):
     """Upload one local evidence file to the bucket under its file
     name. A no-op returning False when S3 is off or the file is gone,
-    so a storage problem can never fail a run."""
-    path = Path(local_path)
-    if not s3_enabled() or not path.exists():
-        return False
-    try:
-        data = path.read_bytes()
-    except OSError:
-        return False
-    return put_evidence(kind, path.name, data)
+    so a storage problem can never fail a run. Thin wrapper over
+    evidence_upload without a store, so nothing is budget counted;
+    production callers pass a store to evidence_upload instead."""
+    return evidence_upload(kind, local_path) == "uploaded"
 
 
 def get_evidence(kind, name):
