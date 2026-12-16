@@ -125,6 +125,24 @@ redeploys. About ten minutes, free tier, your Cloudflare account.
    on the live dashboard. The screenshot now comes from the bucket.
    Old screenshots from before the bucket existed stay on the old
    disk only and may already be gone; new ones are durable.
+7. Recommended: add a lifecycle rule on the bucket (bucket Settings,
+   Object lifecycle rules) that deletes objects 30 days after
+   creation. This bounds bucket storage at about a month of evidence.
+   It is a Cloudflare side setting; the code does not manage it.
+
+Spending safety: R2 has no spending cap of its own. Past the free
+tier (10 GB storage, 1M Class A operations a month) it simply bills
+the payment method on file; nothing asks first. The Watchdog
+therefore carries its own stop in code: evidence uploads are counted
+per calendar month, and they pause at WATCHDOG_EVIDENCE_BUDGET_BYTES
+(default 4 GB a month) or WATCHDOG_EVIDENCE_BUDGET_OPS (default
+100,000 PUT operations a month), far inside the free tier. While
+paused, evidence stays on local disk, reports say so, and the
+dashboard and morning summary show a pause notice. The counters
+reset automatically each month. Raising either budget variable (in
+Render and in the GitHub Actions secrets, so both the web service
+and the worker agree) is the owner's explicit approval to spend
+more; there is no in app control for it, by design.
 3. Seeded demo data: the dashboard seeds the Sevayu and Mini Yuga
    fixture sites on first boot, same as locally. That is expected for
    this single tenant phase.

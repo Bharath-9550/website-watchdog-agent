@@ -18,6 +18,12 @@
 # values must also be set as GitHub Actions secrets, because the
 # nightly worker is what writes the files. Without them, evidence
 # stays on local disk exactly as before.
+# Evidence budget: R2 has no spending cap, so uploads pause at
+# WATCHDOG_EVIDENCE_BUDGET_BYTES (default 4 GB a month) or
+# WATCHDOG_EVIDENCE_BUDGET_OPS (default 100,000 a month), counted per
+# calendar month in the database. Raising either value here (and in
+# the GitHub Actions secrets, so the worker agrees) is the owner's
+# explicit approval to spend more.
 services:
   - type: web
     name: website-watchdog
@@ -47,6 +53,10 @@ services:
         sync: false
       - key: S3_SECRET_ACCESS_KEY
         sync: false
+      - key: WATCHDOG_EVIDENCE_BUDGET_BYTES
+        value: "4294967296"
+      - key: WATCHDOG_EVIDENCE_BUDGET_OPS
+        value: "100000"
       - key: WATCHDOG_RUN_MODE
         value: queued
       - key: STORAGE_DIR
