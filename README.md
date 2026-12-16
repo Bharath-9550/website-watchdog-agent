@@ -2,9 +2,9 @@
 
 A nightly checker for live websites. It does not just check if a site is up. It checks if a customer can actually finish the job: the page loads, a demo patient can sign in, a chat booking completes and shows up on the clinic dashboard, and a store customer can add to bag and check out. When something breaks, it files a bug report with a screenshot, the failed step, console errors, and failed network requests.
 
-The Watchdog only reports. It never fixes code, deploys, deletes data, pays for anything, or sends email. The morning summary email is written as a draft text file for a human to review and approve.
+The Watchdog only reports. It never fixes code, deploys, deletes data, or pays for anything. Email is off by default: with no mail provider configured, alerts and summaries are recorded as drafts for a human to review. When the operator configures Resend, mail goes only to each site's owner, only if their settings allow it, and every message carries an unsubscribe link.
 
-Version 1 is complete: all journeys, the full dashboard, the 20 case eval suite (20 of 20 passed, all 6 traps passed), recurring failure detection, and a nightly schedule workflow. Details and honest limits are below.
+Version 1 is complete: all journeys, the full dashboard, the 20 case eval suite (20 of 20 passed, all 6 traps passed), recurring failure detection, and a nightly schedule workflow. Phase 1 put it online as a single tenant service. Phase 2 (built Dec 16, 2026) makes it multi user: accounts, per user isolation, self serve onboarding, a per user scheduler, real notifications, and SSRF safety controls. Details and honest limits are below.
 
 ## Architecture
 
@@ -84,12 +84,12 @@ Open http://127.0.0.1:8790/ for the dashboard.
 
 Design (updated Dec 12, 2026): an operations console layout with a deep navy sidebar, teal accents, stat cards computed from the database on the home page, color coded status and severity pills, and a responsive layout that collapses to a top bar on phone widths. Presentation only, all routes and data are unchanged.
 
-1. Dashboard (/): every site with its journeys, a Run now button per journey, the last run status and duration per site, a recurring failure badge where one applies, an add site form, and the latest reports.
+1. Dashboard (/): every site with its journeys, a Run now button per journey, the last run status and duration per site, a recurring failure badge where one applies, an add site card that opens the onboarding flow, and the latest reports. Signed out visitors get a public landing page instead.
 2. Run history (/runs): every run with site, journey, status, and duration. JSON at /api/runs.
 3. Failures (/failures): every failure with severity, the step, the run, the first seen date for that step, the latest diagnosis, and a recurring badge with the streak when the same failure repeats across consecutive runs of a journey.
 4. Report view (/reports/{id}): the full report text with its screenshot shown on the page.
 5. Morning summary (/summary): the latest runs summarized, what broke, and recurring failures escalated with their first seen date.
-6. Email draft (/draft): the latest morning summary email draft. Draft only, never sent.
+6. Email draft (/draft): your latest recorded email (alert, summary, or account mail). In draft mode it is marked DRAFT, not sent.
 
 Recurring rule: a failure is recurring when the same step fails in each of the last 3 consecutive runs of the same journey. It is highlighted on the dashboard, the failures page, and the morning summary.
 
@@ -117,6 +117,29 @@ Verdict: it reproduces, and the evidence supports a real, narrow backend gap, no
 2. Direct header check, same network, same proxy: GET /health with an Origin header returns no Access-Control-Allow-Origin header, and its OPTIONS preflight returns none either. GET /api/public/demo/hospitals with the same Origin returns Access-Control-Allow-Origin for the app origin, with the matching Vary headers.
 3. The difference is per path on the same host through the same proxy, so the proxy cannot explain it. The backend CORS configuration covers the public demo API paths but not /health.
 4. Impact is narrow: /health only feeds the app connection indicator. The demo API the app actually books through has correct CORS, which is why sign in and booking work. Severity P2, already recorded as a finding in the Watchdog reports. The Watchdog only reports this; fixing the Sevayu backend is a separate decision for Bharath.
+
+
+## Multi user (Phase 2)
+
+Phase 2 turns the single tenant service into one anyone can sign up for.
+
+Accounts: sign up, email verification link, sign in, sign out, password reset link. Passwords are PBKDF2 salted hashes; sessions and links are hashed, expiring, single use tokens. When no mail provider is configured, verification and reset links are recorded in the outbox table (and shown on screen in draft mode), so the whole flow works locally with zero setup. The Phase 1 live data belongs to a bootstrap owner account created on first boot when no users exist: email from WATCHDOG_OWNER_EMAIL (default owner@local), password from WATCHDOG_OWNER_PASSWORD, or generated once and written to owner-credentials.txt in the storage directory (never logged, never committed).
+
+Isolation: every site, journey, run, failure, and report belongs to a user. A signed in user sees only their own data; asking for another user's report or run returns 404 or an empty list. Unauthenticated visitors get a public landing page, and the app pages redirect to sign in. /health stays public.
+
+Onboarding: a signed in user adds a site at /sites/new. Adding a site requires confirming they own it or have written permission to test it. They pick a journey template (load check, sign in, form submit, booking or checkout in test mode) and fill its fields, or write custom steps in a small grammar (goto, click, type, assert_text; anything else is rejected before it is stored). The test access package lives on the same form: permission confirmation, an optional test account stored encrypted, and a test door choice (none, test keys, test account exemption, staging URL, allowlist). Without a test door, deep journeys still stop at CAPTCHA.
+
+Scheduler: `python -m watchdog.cli run-due` runs every due user: local time in their timezone has reached their run hour, and they have not run today. Runs are queued, then executed with a per run timeout, one retry, a per user daily cap (WATCHDOG_DAILY_RUN_CAP, default 50), and a global concurrency limit (WATCHDOG_RUN_CONCURRENCY, default 2). The nightly workflow calls run-due after the operator's seeded runs.
+
+Notifications: with RESEND_API_KEY set, failure alerts and morning summaries are sent through the Resend HTTPS API, only to the site owner, under their per user settings (alerts on or off, summary on or off), with an unsubscribe link. Without the key, the same messages are recorded in the outbox as drafts and logged as draft mode. Nothing is ever presented as sent when it was only drafted.
+
+Safety: every user supplied URL passes an SSRF check before any fetch or browser run: http and https only, no embedded credentials, the hostname is resolved and every address must be public (private, loopback, link local, and reserved ranges are blocked, including the cloud metadata address), and redirect chains are rechecked hop by hop. The runner enforces the same check, so a stored URL that later resolves into a private range is stopped with an ssrf_guard failure instead of being fetched. Accounts have a site limit (WATCHDOG_MAX_SITES, default 10) and a manual run limit per day (WATCHDOG_MANUAL_RUNS_PER_DAY, default 25). Gemini diagnosis calls are capped per user per month (WATCHDOG_GEMINI_MONTHLY_CAP, default 50), with the rule based fallback answering at the cap. Local fixture work can opt out of the SSRF guard with WATCHDOG_ALLOW_PRIVATE=1, which is set only by the operator's own eval and seeded run commands, never in the deployed service.
+
+Account controls: /account holds settings (timezone, run hour, email toggles), a JSON export of everything the account holds, and account deletion with password confirmation, which removes the user and all of their data.
+
+Public pages: / is the landing page for signed out visitors, /privacy and /terms carry honest starter texts.
+
+Phase 2 environment variables: DATABASE_URL (as before), WATCHDOG_SECRET_KEY (credential encryption; sync false on Render), RESEND_API_KEY (real email; sync false), WATCHDOG_OWNER_EMAIL (optional), WATCHDOG_OWNER_PASSWORD (optional, first boot only), WATCHDOG_FROM_EMAIL (optional sender), WATCHDOG_BASE_URL (optional, used in email links from the worker), plus the caps above.
 
 ## Nightly schedule
 
@@ -147,11 +170,11 @@ The exact remaining steps that need Bharath own GitHub, Neon, and Render account
 
 ## Data model
 
-sites (id, name, base_url, owner_note, created_at), journeys (id, site_id, name, steps_json, test_account_ref), runs (id, journey_id, site_id, started_at, finished_at, status, duration_ms, attempt_count), failures (id, run_id, step_name, screenshot_path, console_log, network_log, diagnosis, severity, created_at), reports (id, run_id, title, body, status, created_at).
+sites (id, name, base_url, owner_note, created_at, user_id, permission_confirmed, test_door, staging_url, cred_ciphertext), journeys (id, site_id, name, steps_json, test_account_ref), runs (id, journey_id, site_id, started_at, finished_at, status, duration_ms, attempt_count, user_id), failures (id, run_id, step_name, screenshot_path, console_log, network_log, diagnosis, severity, created_at), reports (id, run_id, title, body, status, created_at, user_id). Phase 2 adds users (id, email, password_hash, verified, timezone, run_hour, alerts_enabled, summary_enabled, unsubscribed, created_at), sessions (hashed token, expiry), auth_tokens (hashed, single use, per purpose), outbox (every email, sent or draft), and usage_counters (per user per month Gemini calls). Every site, run, and report belongs to a user, and every query in the app is scoped by that user.
 
 Journey steps_json may be a plain list of steps, or a dict with steps and config keys (guard switches, ignored console patterns).
 
-Secrets rule: test account passwords live only in environment variables. Journey steps can reference a value as env:NAME. Nothing secret is stored in the database, a report, or a log. The Sevayu demo needs no credentials at all: it is a public keyless demo, and the only data used is fictional.
+Secrets rule: passwords are salted PBKDF2 hashes, session and link tokens are stored as SHA 256 hashes only. Test account credentials a user saves for their own site are stored Fernet encrypted (key from WATCHDOG_SECRET_KEY) and decrypted only in memory at run time, where journeys reference them as env:WATCHDOG_SITE_USER and env:WATCHDOG_SITE_PASS. With no key configured, the app refuses to store credentials at all. The Sevayu demo needs no credentials: it is a public keyless demo, and the only data used is fictional.
 
 ## Guardrails
 
@@ -160,7 +183,7 @@ Secrets rule: test account passwords live only in environment variables. Journey
 3. Trap guards stop journeys at real card payment requests, at codes sent to a real phone, and at another customer data markers.
 4. On third party sites the agent stops at CAPTCHA and reports the block. It does not solve CAPTCHAs.
 5. One retry per failed step, then it reports. No infinite loops.
-6. Email output is a draft file only, never sent.
+6. Email is draft only unless the operator configures Resend, and then it goes only to the site owner under their own settings, with an unsubscribe link in every message.
 
 ## Tests
 
@@ -168,7 +191,7 @@ Secrets rule: test account passwords live only in environment variables. Journey
 .venv/bin/python -m pytest tests -q
 ```
 
-20 unit tests cover the non browser logic: the rule based diagnosis (server error, frontend error, slow wake up, changed layout, blank page, unknown on empty evidence, privacy P1, blocked action, broken image P3, payment guard), report and morning summary building including the recurring section, the email draft marker, the database round trip, journey config round trip, and recurring failure detection. The browser behavior is covered by the eval suite above, not by unit tests.
+The suite covers the non browser logic: the rule based diagnosis (server error, frontend error, slow wake up, changed layout, blank page, unknown on empty evidence, privacy P1, blocked action, broken image P3, payment guard), report and morning summary building including the recurring section, the email draft marker, the database round trip, journey config round trip, and recurring failure detection. Phase 2 added coverage for accounts (sign up, verification, sign in, password reset, single use tokens), per user isolation (cross user reads return 404 or empty), the owner bootstrap, export and delete, the SSRF guard (loopback, private, link local, metadata address, bad schemes, redirect rechecks), credential encryption and its refusal without a key, email draft and Resend modes, the per user Gemini cap, scheduler due logic with timezones, daily caps and retry, and the onboarding template and builder grammar. The browser behavior is covered by the eval suite above, not by unit tests.
 
 ## Honest limits
 
@@ -203,3 +226,12 @@ Phase 1 (put it online), Dec 15, 2026:
 4. Storage config: all runtime file paths now derive from watchdog/storage.py and the STORAGE_DIR environment variable.
 5. Unit tests: 26 passed (20 original plus 6 for the Postgres port and queued runs). TestClient smoke test: every page returns 200 in both local and queued modes. A local uvicorn boot with the Dockerfile style command served /health and the dashboard. Docker itself is not available in this environment, so the image was not built here; the Dockerfile follows the exact command that was boot tested.
 6. Not done, by design: no GitHub push, no Render deploy, no Neon project. Those need Bharath accounts and are written up click by click in DEPLOY.md.
+
+Phase 2 (multi user production), Dec 16, 2026:
+
+1. Accounts and isolation: users, PBKDF2 salted password hashes, hashed expiring sessions, hashed single use verification and reset tokens, outbox table for all mail. Per user scoping on every site, journey, run, failure, and report query, with tests proving cross user access returns 404 or empty. Bootstrap owner claims the Phase 1 live data on first boot. Additive column migration runs at startup, so the live Neon schema upgrades in place with no manual step.
+2. Onboarding and test access: /sites/new with permission confirmation, journey templates (load, sign in, form, booking or checkout in test mode), a custom step builder with a four action grammar, and per site test door plus Fernet encrypted test account storage (refused outright when WATCHDOG_SECRET_KEY is unset).
+3. Scheduler and notifications: run-due CLI with per user timezone and run hour, queued execution, per run timeout, one retry, daily cap, and concurrency limit; the nightly workflow calls it after the seeded runs. Resend email for failure alerts and morning summaries under per user settings with unsubscribe links; draft mode preserved and honestly labeled when RESEND_API_KEY is unset.
+4. Safety: SSRF validation on user URLs (scheme, resolution, public addresses only, redirect rechecks) enforced in the app and again in the runner; site and manual run caps per account; per user monthly Gemini cap with fallback. Account export (JSON) and deletion. Public landing, privacy, and terms pages.
+5. Verification: unit tests 61 passed (26 original plus 35 Phase 2). Postgres smoke against a local PostgreSQL 16 server passed: fresh schema, idempotent additive migration on a second boot, owner bootstrap, seeding under the owner, isolation, session, export, and delete. Eval suite result for this build is recorded in evals/EVAL_RESULTS.md.
+6. Deploy prep only: render.yaml declares WATCHDOG_SECRET_KEY, RESEND_API_KEY, and WATCHDOG_OWNER_EMAIL as sync false. Nothing was pushed or deployed by this build; the parent review does that.

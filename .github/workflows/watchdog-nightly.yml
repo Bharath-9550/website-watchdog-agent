@@ -54,6 +54,11 @@ jobs:
         continue-on-error: true
         run: python -m watchdog.cli run-all
 
+      - name: Run due user schedules (Phase 2)
+        if: always()
+        continue-on-error: true
+        run: python -m watchdog.cli run-due
+
       - name: Run the eval suite
         id: evals
         continue-on-error: true
