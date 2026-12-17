@@ -125,6 +125,21 @@ redeploys. About ten minutes, free tier, your Cloudflare account.
    on the live dashboard. The screenshot now comes from the bucket.
    Old screenshots from before the bucket existed stay on the old
    disk only and may already be gone; new ones are durable.
+   To test the bucket directly, run:
+   python -m watchdog.cli storage-check
+   It needs the four S3 values in the environment of the machine
+   running it (locally, export them in your shell; do not paste them
+   into any file). It writes one small probe object
+   (watchdog-probe.txt), reads it back, deletes it, and prints each
+   step with the HTTP status and, on failure, the server's own error
+   code and message. That error is the first thing to look at when
+   uploads fail. With any value missing it prints "not configured"
+   and exits cleanly.
+   Every run also records its evidence outcome now: the run's
+   evidence note and the report say whether evidence went to the
+   bucket, how many uploads succeeded, and the last upload error
+   when one failed, and the morning summary names a failure in the
+   latest run. A storage failure still never fails a run.
 7. Recommended: add a lifecycle rule on the bucket (bucket Settings,
    Object lifecycle rules) that deletes objects 30 days after
    creation. This bounds bucket storage at about a month of evidence.
