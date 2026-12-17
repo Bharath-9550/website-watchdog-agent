@@ -9,6 +9,7 @@ Usage:
   python -m watchdog.cli run-due
   python -m watchdog.cli list-runs
   python -m watchdog.cli summary
+  python -m watchdog.cli storage-check
   python -m watchdog.cli evals
   python -m watchdog.cli serve-fixtures [--port 8791]
 """
@@ -134,6 +135,33 @@ def cmd_run(store, args):
     return 0 if result["status"] == "pass" else 2
 
 
+def cmd_storage_check(store, args):
+    """One shot live test of the evidence bucket (PUT, GET, DELETE a
+    small probe object), printing each step's result with the HTTP
+    status and the server's error code. The fastest way to see why
+    evidence uploads are failing. Exits 0 when storage is not
+    configured, 1 when any probe step fails."""
+    from . import storage
+    configured, steps = storage.storage_check()
+    if not configured:
+        print("Evidence storage: not configured. Set S3_ENDPOINT_URL, "
+              "S3_BUCKET, S3_ACCESS_KEY_ID, and S3_SECRET_ACCESS_KEY to "
+              "enable the evidence bucket.")
+        return 0
+    cfg = storage.s3_config()
+    print(f"Evidence storage check against bucket {cfg['bucket']} "
+          f"at {cfg['endpoint']}:")
+    all_ok = True
+    for step in steps:
+        mark = "OK" if step["ok"] else "FAILED"
+        all_ok = all_ok and step["ok"]
+        print(f"  {step['name']}: {mark} ({step['detail']})")
+    print("Storage check passed." if all_ok else
+          "Storage check failed. The FAILED line above carries the "
+          "server's own error; fix that first.")
+    return 0 if all_ok else 1
+
+
 def cmd_list_runs(store, args):
     for run in store.list_runs(limit=args.limit):
         print(json.dumps(run))
@@ -166,6 +194,7 @@ def main(argv=None):
     p_runs = sub.add_parser("list-runs")
     p_runs.add_argument("--limit", type=int, default=20)
     sub.add_parser("summary")
+    sub.add_parser("storage-check")
     args = parser.parse_args(argv)
     store = get_store()
     handlers = {
@@ -178,6 +207,7 @@ def main(argv=None):
         "run-due": cmd_run_due,
         "list-runs": cmd_list_runs,
         "summary": cmd_summary,
+        "storage-check": cmd_storage_check,
         "evals": cmd_evals,
         "serve-fixtures": cmd_serve_fixtures,
     }
