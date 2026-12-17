@@ -1,0 +1,46 @@
+name: Website Watchdog storage check
+
+# Manual only. Runs the one shot evidence bucket probe (PUT, GET,
+# DELETE a tiny object) with the four S3 secrets, and prints the
+# server's own error when a step fails. This answers "why is the
+# bucket empty" in about a minute, without a full nightly run and
+# without touching journeys, the database, or the eval suite.
+
+on:
+  workflow_dispatch:
+
+env:
+  S3_ENDPOINT_URL: ${{ secrets.S3_ENDPOINT_URL }}
+  S3_BUCKET: ${{ secrets.S3_BUCKET }}
+  S3_ACCESS_KEY_ID: ${{ secrets.S3_ACCESS_KEY_ID }}
+  S3_SECRET_ACCESS_KEY: ${{ secrets.S3_SECRET_ACCESS_KEY }}
+
+jobs:
+  storage-check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install dependencies
+        run: pip install -r requirements.txt
+
+      - name: Check the four secrets arrived
+        run: |
+          missing=0
+          for name in S3_ENDPOINT_URL S3_BUCKET S3_ACCESS_KEY_ID S3_SECRET_ACCESS_KEY; do
+            if [ -z "${!name}" ]; then
+              echo "MISSING or empty: $name"
+              missing=1
+            else
+              echo "present: $name"
+            fi
+          done
+          exit $missing
+
+      - name: Probe the evidence bucket
+        run: python -m watchdog.cli storage-check
