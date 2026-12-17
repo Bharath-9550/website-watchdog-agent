@@ -236,7 +236,8 @@ EXTRA_COLUMNS = {
         "staging_url": "TEXT DEFAULT ''",
         "cred_ciphertext": "TEXT DEFAULT ''",
     },
-    "runs": {"user_id": "INTEGER"},
+    "runs": {"user_id": "INTEGER",
+             "evidence_note": "TEXT DEFAULT ''"},
     "reports": {"user_id": "INTEGER"},
     "usage_counters": {
         "evidence_puts": "INTEGER NOT NULL DEFAULT 0",
@@ -784,6 +785,15 @@ class Store:
     def update_report_body(self, report_id, body):
         self._execute(
             "UPDATE reports SET body = ? WHERE id = ?", (body, report_id))
+        self.conn.commit()
+
+    def set_run_evidence_note(self, run_id, note):
+        """Record how this run's evidence was stored (bucket or local,
+        how many uploads landed, and the failure reason when any).
+        Written after the uploads finish, so it is a separate update
+        from finish_run."""
+        self._execute(
+            "UPDATE runs SET evidence_note = ? WHERE id = ?", (note, run_id))
         self.conn.commit()
 
     def assign_site_owner(self, site_id, user_id):
