@@ -33,6 +33,29 @@ def _ssrf_blocked_result(store, site, journey, run_id, error):
     return run_id, result, report_id
 
 
+def _evidence_note(details):
+    """One line recording how a run's evidence was stored, from the
+    per file upload outcomes. Names the mode, how many uploads
+    succeeded, and the last failure reason when any upload failed."""
+    uploaded = sum(1 for d in details if d["outcome"] == "uploaded")
+    failed = [d for d in details if d["outcome"] == "failed"]
+    if any(d["outcome"] == "stopped" for d in details):
+        # The monthly evidence budget is reached. Label the report
+        # so anyone reading it knows why its evidence is local.
+        return ("Evidence storage: local disk. The monthly evidence "
+                "upload budget was reached, so this run's screenshot "
+                "and report file were kept on local disk instead of "
+                "the evidence bucket.")
+    if failed:
+        return (f"Evidence storage: bucket upload failed. {uploaded} of "
+                f"{len(details)} uploads succeeded. Last error: "
+                f"{failed[-1]['error']}. The files are on local disk. "
+                f"Run python -m watchdog.cli storage-check to see the "
+                f"bucket error live.")
+    return (f"Evidence storage: bucket. {uploaded} of {len(details)} "
+            f"uploads succeeded.")
+
+
 def run_site_check(store, site, journey=None, headless=True, run_id=None):
     """Run one check for a site, optionally with journey steps.
 
@@ -110,21 +133,28 @@ def run_site_check(store, site, journey=None, headless=True, run_id=None):
         # to the bucket so the report page can serve it later. Uploads
         # are budget counted, and a failed or budget stopped upload
         # never fails the run; the files are already on local disk.
-        outcomes = {
-            storage.evidence_upload("screenshots", screenshot_path, store=store),
-            storage.evidence_upload("reports", report_file, store=store),
-        }
-        if "stopped" in outcomes:
-            # The monthly evidence budget is reached. Label the report
-            # so anyone reading it knows why its evidence is local.
-            note = ("Evidence storage: local disk. The monthly evidence "
-                    "upload budget was reached, so this run's screenshot "
-                    "and report file were kept on local disk instead of "
-                    "the evidence bucket.\n")
-            body = body + "\n" + note
-            store.update_report_body(report_id, body)
+        # The outcome is recorded on the run and in the report, so a
+        # silent storage failure can no longer hide: the report says
+        # how many uploads landed and, on failure, the server's error.
+        details = [
+            storage.evidence_upload_detailed("screenshots", screenshot_path, store=store),
+            storage.evidence_upload_detailed("reports", report_file, store=store),
+        ]
+        note = _evidence_note(details)
+        store.set_run_evidence_note(run_id, note)
+        body = body + "\n" + note + "\n"
+        store.update_report_body(report_id, body)
+        if any(d["outcome"] in ("stopped", "failed") for d in details):
+            # The evidence lives on local disk in these cases, so the
+            # local report file carries the note too. On a clean
+            # upload the local file stays byte identical to what was
+            # uploaded, and the note lives in the stored report.
             with report_file.open("a", encoding="utf-8") as handle:
-                handle.write("\n" + note)
+                handle.write("\n" + note + "\n")
+    else:
+        store.set_run_evidence_note(
+            run_id, "Evidence storage: local disk. Object storage is "
+                    "not configured.")
     if result["status"] != "pass" and owner_id:
         try:
             from . import notify
@@ -151,8 +181,14 @@ def morning_summary(store, limit=10, user_id=None):
     except Exception:
         recurring = []
     evidence_paused = storage.evidence_budget_status(store)["stopped"]
+    evidence_error = ""
+    if runs:
+        latest_note = runs[0].get("evidence_note") or ""
+        if "upload failed" in latest_note:
+            evidence_error = latest_note
     text = reporting.build_morning_summary(runs, failures_by_run, recurring=recurring,
-                                           evidence_paused=evidence_paused)
+                                           evidence_paused=evidence_paused,
+                                           evidence_error=evidence_error)
     date_label = datetime.now(timezone.utc).strftime("%Y-%m-%d")
     draft_path = reporting.write_email_draft(text, DRAFTS_DIR, date_label)
     report_id = store.add_report(None, f"Morning summary, {date_label}",

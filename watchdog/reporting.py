@@ -60,12 +60,15 @@ def build_report(site_name, url, result, diagnoses):
 
 
 def build_morning_summary(run_rows, failure_rows_by_run, recurring=None,
-                          evidence_paused=False):
+                          evidence_paused=False, evidence_error=""):
     """Summarize the latest runs into a short morning brief.
 
     recurring: optional list from Store.recurring_failures, escalated in
     their own section with the first seen date. evidence_paused: True
     while the monthly evidence upload budget stop is active.
+    evidence_error: the latest run's evidence note when any of its
+    bucket uploads failed, so a storage problem is named here instead
+    of passing silently.
     """
     lines = ["Website Watchdog: morning summary", ""]
     if evidence_paused:
@@ -74,6 +77,9 @@ def build_morning_summary(run_rows, failure_rows_by_run, recurring=None,
                      "disk. Raise WATCHDOG_EVIDENCE_BUDGET_BYTES or "
                      "WATCHDOG_EVIDENCE_BUDGET_OPS, or wait for the monthly "
                      "reset, to resume uploads.")
+        lines.append("")
+    if evidence_error:
+        lines.append(f"Evidence storage problem in the latest run: {evidence_error}")
         lines.append("")
     if not run_rows:
         lines.append("No runs recorded yet.")
