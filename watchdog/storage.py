@@ -61,6 +61,10 @@ def s3_config():
     secret_key = os.environ.get("S3_SECRET_ACCESS_KEY", "").strip()
     if not (endpoint and bucket and access_key and secret_key):
         return None
+    if "://" not in endpoint:
+        # An endpoint pasted without its scheme would otherwise build
+        # a nonsense URL and fail invisibly. R2 endpoints are https.
+        endpoint = "https://" + endpoint
     return {
         "endpoint": endpoint.rstrip("/"),
         "bucket": bucket,
@@ -206,41 +210,148 @@ def evidence_upload(kind, local_path, store=None):
 
     With no store, no budget is enforced and nothing is counted (the
     legacy helper path). Callers that run uploads in production pass
-    their store so every upload is counted exactly once.
+    their store so every upload is counted exactly once. Callers that
+    need the failure reason use evidence_upload_detailed instead.
     """
+    return evidence_upload_detailed(kind, local_path, store=store)["outcome"]
+
+
+def _redact(text, cfg=None):
+    """Make an error string safe to store and show: cap the length and
+    strip anything that looks like a credential or a signature."""
+    text = " ".join(str(text or "").split())[:300]
+    if cfg and cfg.get("secret_key"):
+        text = text.replace(cfg["secret_key"], "[redacted]")
+    if cfg and cfg.get("access_key"):
+        text = text.replace(cfg["access_key"], "[redacted]")
+    if "Signature=" in text:
+        text = text.split("Signature=")[0] + "Signature=[redacted]"
+    return text
+
+
+def parse_s3_error(body):
+    """Short "Code: Message" text from an S3 XML error body, or an
+    empty string when the body is not a parseable S3 error."""
+    if not body:
+        return ""
+    try:
+        text = body.decode("utf-8", "replace")
+    except Exception:
+        return ""
+    import re
+    code = re.search(r"<Code>([^<]+)</Code>", text)
+    message = re.search(r"<Message>([^<]+)</Message>", text)
+    if code and message:
+        return f"{code.group(1)}: {message.group(1)}"
+    if code:
+        return code.group(1)
+    return ""
+
+
+def evidence_upload_detailed(kind, local_path, store=None):
+    """evidence_upload with the failure reason attached. Returns a
+    dict: outcome (the evidence_upload vocabulary), error (a short
+    redacted reason when outcome is "failed", else an empty string),
+    and bytes (the file size when an upload was attempted or made).
+    A storage failure still never raises."""
     path = Path(local_path)
     if not s3_enabled():
-        return "local"
+        return {"outcome": "local", "error": "", "bytes": 0}
     if not path.exists():
-        return "missing"
+        return {"outcome": "missing", "error": "", "bytes": 0}
     try:
         data = path.read_bytes()
     except OSError:
-        return "missing"
+        return {"outcome": "missing", "error": "", "bytes": 0}
     if store is not None:
         usage = store.get_evidence_usage()
         if (usage["puts"] >= evidence_budget_ops()
                 or usage["bytes"] + len(data) > evidence_budget_bytes()):
-            return "stopped"
-    if not put_evidence(kind, path.name, data):
-        return "failed"
+            return {"outcome": "stopped", "error": "", "bytes": len(data)}
+    ok, error = put_evidence_detailed(kind, path.name, data)
+    if not ok:
+        return {"outcome": "failed", "error": error, "bytes": len(data)}
     if store is not None:
         store.record_evidence_upload(len(data))
-    return "uploaded"
+    return {"outcome": "uploaded", "error": "", "bytes": len(data)}
+
+
+def put_evidence_detailed(kind, name, data):
+    """Store evidence bytes in the bucket, with the reason on failure.
+    Returns (True, "") on success, (False, reason) otherwise. The
+    reason carries the HTTP status and the server's error code and
+    message when it sent one, or the network exception class. It
+    never contains credentials or signed URLs."""
+    cfg = s3_config()
+    if cfg is None:
+        return False, "S3 storage is not configured"
+    content_type = "image/png" if name.endswith(".png") else "text/markdown"
+    try:
+        status, body = _s3_request("PUT", evidence_key(kind, name),
+                                   data=data, content_type=content_type)
+    except Exception as exc:
+        return False, _redact(f"{type(exc).__name__}: {exc}", cfg)
+    if 200 <= status < 300:
+        return True, ""
+    detail = parse_s3_error(body)
+    reason = f"HTTP {status}" + (f" {detail}" if detail else "")
+    return False, _redact(reason, cfg)
 
 
 def put_evidence(kind, name, data):
     """Store evidence bytes in the bucket. Returns True on success,
     False when S3 is not configured or the write failed."""
-    if not s3_enabled():
-        return False
-    content_type = "image/png" if name.endswith(".png") else "text/markdown"
-    try:
-        status, _body = _s3_request("PUT", evidence_key(kind, name),
-                                    data=data, content_type=content_type)
-    except Exception:
-        return False
-    return 200 <= status < 300
+    ok, _error = put_evidence_detailed(kind, name, data)
+    return ok
+
+
+def delete_evidence(key):
+    """Delete one object by full bucket key. Returns (status, body),
+    like _s3_request. Used by the storage-check diagnostic probe."""
+    return _s3_request("DELETE", key)
+
+
+PROBE_KEY = "watchdog-probe.txt"
+PROBE_BODY = b"website watchdog storage check probe\n"
+
+
+def storage_check():
+    """One shot live test of the evidence bucket: PUT, GET, and DELETE
+    a small probe object, reporting each step on its own. Returns
+    (configured, steps) where steps is a list of dicts with name, ok,
+    and detail (HTTP status plus the server error code and message
+    when there is one). configured is False when any of the four S3
+    variables is missing, and no request is attempted then. Never
+    raises."""
+    cfg = s3_config()
+    if cfg is None:
+        return False, []
+    steps = []
+
+    def run_step(name, method, data=None):
+        try:
+            status, body = _s3_request(method, PROBE_KEY, data=data,
+                                       content_type="text/plain")
+        except Exception as exc:
+            steps.append({"name": name, "ok": False,
+                          "detail": _redact(
+                              f"{type(exc).__name__}: {exc}", cfg)})
+            return None, b""
+        detail = f"HTTP {status}"
+        error = parse_s3_error(body)
+        if error and status >= 300:
+            detail += f" {error}"
+        steps.append({"name": name, "ok": 200 <= status < 300,
+                      "detail": _redact(detail, cfg)})
+        return status, body
+
+    run_step("PUT", "PUT", data=PROBE_BODY)
+    status, body = run_step("GET", "GET")
+    if status == 200 and body != PROBE_BODY:
+        steps[-1] = {"name": "GET", "ok": False,
+                     "detail": "HTTP 200 but the probe body did not match"}
+    run_step("DELETE", "DELETE")
+    return True, steps
 
 
 def save_evidence_file(kind, local_path):
