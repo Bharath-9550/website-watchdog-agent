@@ -67,7 +67,7 @@ git push -u origin main
    one database. Without it, workflow runs use a throwaway local
    database and their results will not appear on the live dashboard.
 2. Go to the Actions tab and enable workflows if asked. The
-   watchdog-nightly workflow runs at 03:30 UTC daily and can also be
+   watchdog-nightly workflow runs at 01:30 UTC daily and can also be
    started by hand from the Actions tab.
 
 ## Known risks, stated plainly

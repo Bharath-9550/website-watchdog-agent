@@ -149,7 +149,7 @@ Evidence upload budget: R2 has no spending cap of its own (past the free tier of
 
 A GitHub Actions workflow is included at .github/workflows/watchdog-nightly.yml. It installs the project, starts the fixture server, seeds, runs all journeys, runs the eval suite, and uploads reports, screenshots, drafts, and eval results as workflow artifacts. A failed journey or a failed eval makes the workflow run red.
 
-To enable it: this project folder must be the root of its own GitHub repository (GitHub only reads workflows from the repository root). Copy or publish this folder as its own repo, push, and the schedule runs at 03:30 UTC daily. It can also be run on demand from the Actions tab. If the project stays inside a bigger repo, move the workflow file to that repo root and adjust the step paths.
+To enable it: this project folder must be the root of its own GitHub repository (GitHub only reads workflows from the repository root). Copy or publish this folder as its own repo, push, and the schedule runs at 01:30 UTC daily. It can also be run on demand from the Actions tab. If the project stays inside a bigger repo, move the workflow file to that repo root and adjust the step paths.
 
 Local cron alternative, on any machine that stays on:
 

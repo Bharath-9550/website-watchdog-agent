@@ -12,7 +12,7 @@ name: Website Watchdog nightly
 
 on:
   schedule:
-    - cron: "30 3 * * *"
+    - cron: "30 1 * * *"
   workflow_dispatch:
 
 # When the DATABASE_URL repository secret is set (the Neon pooled
