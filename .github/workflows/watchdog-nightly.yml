@@ -20,8 +20,17 @@ on:
 # database, so nightly results appear on the deployed dashboard.
 # Without the secret the app falls back to a throwaway local SQLite
 # database inside the runner, exactly as documented in DEPLOY.md.
+# The four S3 secrets are mapped the same way: adding them under
+# Settings, Secrets and variables, Actions is not enough on its own,
+# the workflow must pass them into the job environment or the worker
+# never sees them and evidence stays on the runner disk. With any of
+# the four unset, storage stays local disk only, exactly as before.
 env:
   DATABASE_URL: ${{ secrets.DATABASE_URL }}
+  S3_ENDPOINT_URL: ${{ secrets.S3_ENDPOINT_URL }}
+  S3_BUCKET: ${{ secrets.S3_BUCKET }}
+  S3_ACCESS_KEY_ID: ${{ secrets.S3_ACCESS_KEY_ID }}
+  S3_SECRET_ACCESS_KEY: ${{ secrets.S3_SECRET_ACCESS_KEY }}
 
 jobs:
   watchdog:
@@ -66,8 +75,13 @@ jobs:
         id: evals
         continue-on-error: true
         env:
-          # Evals use a throwaway local database, never production.
+          # Evals use a throwaway local database, never production,
+          # and never upload eval evidence to the real bucket.
           DATABASE_URL: ""
+          S3_ENDPOINT_URL: ""
+          S3_BUCKET: ""
+          S3_ACCESS_KEY_ID: ""
+          S3_SECRET_ACCESS_KEY: ""
         run: python -m watchdog.cli evals
 
       - name: Upload reports and evidence
