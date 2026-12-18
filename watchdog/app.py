@@ -263,7 +263,7 @@ STYLE = """
   }
   .hero h2 { font-size: 31px; line-height: 1.2; color: #ffffff; margin: 0 0 12px 0; }
   .hero p { max-width: 62ch; margin: 0 0 10px 0; font-size: 16px; }
-  .hero .fine { font-size: 13.5px; color: #9db8c4; margin-bottom: 0; }
+  .hero .fine { font-size: 13.5px; color: #9db8c4; margin: 12px 0 0 0; }
   .hero .cta { padding: 12px 24px; font-size: 16px; }
   .hero .cta.ghost {
     background: transparent; color: #ffffff; border-color: #9db8c4;
@@ -294,7 +294,7 @@ STYLE = """
   }
   .report-list li:last-child { border-bottom: none; }
   .report-list li::before {
-    content: "\2713"; position: absolute; left: 2px;
+    content: "✓"; position: absolute; left: 2px;
     color: var(--teal); font-weight: 700;
   }
 
