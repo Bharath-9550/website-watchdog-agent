@@ -30,7 +30,7 @@ from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, time, timedelta, timezone
 from zoneinfo import ZoneInfo
 
-from . import notify
+from . import notify, plans
 from .runner import morning_summary, run_site_check
 
 DEFAULT_DAILY_CAP = 50
@@ -161,8 +161,8 @@ def drain_queue(store, now_utc=None, runner_fn=None, concurrency=None,
     runner_fn = runner_fn or run_site_check
     concurrency = concurrency or int(os.environ.get("WATCHDOG_RUN_CONCURRENCY",
                                                     DEFAULT_CONCURRENCY))
-    daily_cap = daily_cap or int(os.environ.get("WATCHDOG_DAILY_RUN_CAP",
-                                                DEFAULT_DAILY_CAP))
+    # daily_cap stays None unless the caller forces one value for
+    # everyone: each owner's cap comes from their plan (Phase 3).
     timeout_seconds = timeout_seconds or DEFAULT_TIMEOUT_SECONDS
     now_utc = now_utc or datetime.now(timezone.utc)
     summary = {"drained": 0, "failures": 0, "details": []}
@@ -183,11 +183,12 @@ def drain_queue(store, now_utc=None, runner_fn=None, concurrency=None,
         since = day_start.astimezone(timezone.utc).isoformat(timespec="seconds")
         used = sum(1 for r in store.list_runs(limit=100000, user_id=user_id)
                    if r["started_at"] >= since and r["status"] != "queued")
+        cap = daily_cap if daily_cap is not None else plans.daily_run_cap(user)
         executed = 0
         for run in rows:
-            if used + executed >= daily_cap:
+            if used + executed >= cap:
                 summary["details"].append(
-                    f"user {user_id}: daily cap {daily_cap} reached, "
+                    f"user {user_id}: daily cap {cap} reached, "
                     f"queued run {run['id']} left queued")
                 break
             site = store.get_site(run["site_id"], user_id=user_id)
@@ -233,8 +234,8 @@ def run_due(store, now_utc=None, runner_fn=None, concurrency=None,
     runner_fn = runner_fn or run_site_check
     concurrency = concurrency or int(os.environ.get("WATCHDOG_RUN_CONCURRENCY",
                                                     DEFAULT_CONCURRENCY))
-    daily_cap = daily_cap or int(os.environ.get("WATCHDOG_DAILY_RUN_CAP",
-                                                DEFAULT_DAILY_CAP))
+    # daily_cap stays None unless the caller forces one value for
+    # everyone: each due user's cap comes from their plan (Phase 3).
     timeout_seconds = timeout_seconds or DEFAULT_TIMEOUT_SECONDS
     now_utc = now_utc or datetime.now(timezone.utc)
     users = due_users(store, now_utc)
@@ -247,15 +248,16 @@ def run_due(store, now_utc=None, runner_fn=None, concurrency=None,
             now_utc.astimezone(zone).date(), time.min, tzinfo=zone)
         since = day_start.astimezone(timezone.utc).isoformat(timespec="seconds")
         used = store.count_runs_since(user["id"], since)
+        cap = daily_cap if daily_cap is not None else plans.daily_run_cap(user)
         jobs = []
         for site in store.list_sites(user["id"]):
             for journey in store.list_journeys(site["id"], user_id=user["id"]):
                 jobs.append((site, journey))
         executed = 0
         for site, journey in jobs:
-            if used + executed >= daily_cap:
+            if used + executed >= cap:
                 summary["details"].append(
-                    f"user {user['id']}: daily cap {daily_cap} reached, rest skipped")
+                    f"user {user['id']}: daily cap {cap} reached, rest skipped")
                 break
             run_id, status = _execute_one(store, site, journey,
                                           timeout_seconds, runner_fn)

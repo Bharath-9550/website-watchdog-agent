@@ -243,6 +243,14 @@ EXTRA_COLUMNS = {
         "evidence_puts": "INTEGER NOT NULL DEFAULT 0",
         "evidence_bytes": "INTEGER NOT NULL DEFAULT 0",
     },
+    # Phase 3: billing state on the user row. plan is free unless a
+    # verified Stripe webhook says otherwise; the two Stripe ids are
+    # opaque references from Stripe, never secrets.
+    "users": {
+        "plan": "TEXT DEFAULT 'free'",
+        "stripe_customer_id": "TEXT DEFAULT ''",
+        "stripe_subscription_id": "TEXT DEFAULT ''",
+    },
 }
 
 # Evidence uploads go to one shared bucket for the whole service, so
@@ -596,6 +604,40 @@ class Store:
         self._execute("UPDATE users SET verified = 1 WHERE id = ?", (user_id,))
         self.conn.commit()
 
+    def set_user_plan(self, user_id, plan, stripe_customer_id=None,
+                      stripe_subscription_id=None):
+        """Set a user's plan and, when given, their Stripe references.
+        A None Stripe reference leaves the stored one untouched, so a
+        downgrade can clear the subscription while keeping the
+        customer on file for a later resubscribe. Pass an empty
+        string to clear a reference explicitly."""
+        user = self.get_user(user_id)
+        if not user:
+            return
+        self._execute(
+            "UPDATE users SET plan = ?, stripe_customer_id = ?,"
+            " stripe_subscription_id = ? WHERE id = ?",
+            (plan,
+             stripe_customer_id if stripe_customer_id is not None
+             else user.get("stripe_customer_id", ""),
+             stripe_subscription_id if stripe_subscription_id is not None
+             else user.get("stripe_subscription_id", ""),
+             user_id))
+        self.conn.commit()
+
+    def get_user_by_stripe_customer(self, customer_id):
+        if not customer_id:
+            return None
+        return self._fetchone(
+            "SELECT * FROM users WHERE stripe_customer_id = ?", (customer_id,))
+
+    def get_user_by_stripe_subscription(self, subscription_id):
+        if not subscription_id:
+            return None
+        return self._fetchone(
+            "SELECT * FROM users WHERE stripe_subscription_id = ?",
+            (subscription_id,))
+
     def update_user_password(self, user_id, password_hash):
         self._execute(
             "UPDATE users SET password_hash = ? WHERE id = ?", (password_hash, user_id))
@@ -849,6 +891,87 @@ class Store:
         user = self.get_user(user_id) or {}
         account = {k: user.get(k) for k in
                    ("id", "email", "verified", "timezone", "run_hour",
-                    "alerts_enabled", "summary_enabled", "unsubscribed", "created_at")}
+                    "alerts_enabled", "summary_enabled", "unsubscribed",
+                    "plan", "created_at")}
         return {"account": account, "sites": sites, "journeys": journeys,
                 "runs": runs, "failures": failures, "reports": reports}
+
+    # ---- Phase 3: whole database backup and restore ----
+
+    # Every table, in insert order (parents before children). The
+    # backup format is one JSON object: a format marker, a creation
+    # timestamp, and one list of row dicts per table.
+    BACKUP_TABLES = ("users", "sites", "journeys", "runs", "failures",
+                     "reports", "sessions", "auth_tokens", "outbox",
+                     "usage_counters")
+
+    def export_all(self):
+        """The full database as plain data, for the backup command.
+
+        Unlike export_user_data this includes password hashes and
+        session rows: a backup that cannot restore accounts is not a
+        backup. The file belongs in the operator's private bucket or
+        storage dir only, never in the repo.
+        """
+        tables = {}
+        for table in self.BACKUP_TABLES:
+            try:
+                tables[table] = self._fetchall(f"SELECT * FROM {table}")
+            except Exception:
+                tables[table] = []
+        return {"format": "website-watchdog-backup-v1",
+                "created_at": now_iso(), "tables": tables}
+
+    def database_is_empty(self):
+        """True when no user and no site exists yet. Restore targets
+        must be empty unless the operator forces it."""
+        return self.count_users() == 0 and not self._fetchone(
+            "SELECT id FROM sites LIMIT 1")
+
+    def restore_all(self, data, force=False):
+        """Load a backup produced by export_all. Refuses against a
+        non empty database unless force is set; with force, existing
+        rows are deleted first (children before parents), then the
+        backup rows are inserted with their original ids. Returns a
+        dict of inserted row counts per table."""
+        if not isinstance(data, dict) or data.get("format") != (
+                "website-watchdog-backup-v1"):
+            raise ValueError("not a website-watchdog backup file")
+        tables = data.get("tables") or {}
+        if not self.database_is_empty():
+            if not force:
+                raise ValueError(
+                    "target database is not empty; pass --force to "
+                    "replace its contents with the backup")
+            for table in reversed(self.BACKUP_TABLES):
+                self._execute(f"DELETE FROM {table}")
+            self.conn.commit()
+        counts = {}
+        for table in self.BACKUP_TABLES:
+            rows = tables.get(table) or []
+            inserted = 0
+            for row in rows:
+                columns = list(row.keys())
+                if not columns:
+                    continue
+                placeholders = ", ".join("?" for _ in columns)
+                sql = (f"INSERT INTO {table} ({', '.join(columns)})"
+                       f" VALUES ({placeholders})")
+                self._execute(sql, tuple(row[c] for c in columns))
+                inserted += 1
+            counts[table] = inserted
+        self.conn.commit()
+        if self.backend == "postgres":
+            # Explicit ids do not advance the SERIAL sequences; reset
+            # each one past the restored maximum so new rows do not
+            # collide with restored ones.
+            for table in self.BACKUP_TABLES:
+                if table == "usage_counters":
+                    continue
+                # Table names come from the BACKUP_TABLES constant,
+                # never from the backup file or user input.
+                self._execute(
+                    f"SELECT setval(pg_get_serial_sequence('{table}', 'id'),"
+                    f" COALESCE((SELECT MAX(id) FROM {table}), 1))")
+            self.conn.commit()
+        return counts
