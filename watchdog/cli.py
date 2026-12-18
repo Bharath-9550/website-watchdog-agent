@@ -10,6 +10,8 @@ Usage:
   python -m watchdog.cli list-runs
   python -m watchdog.cli summary
   python -m watchdog.cli storage-check
+  python -m watchdog.cli backup
+  python -m watchdog.cli restore <backup-file> [--force]
   python -m watchdog.cli evals
   python -m watchdog.cli serve-fixtures [--port 8791]
 """
@@ -162,6 +164,46 @@ def cmd_storage_check(store, args):
     return 0 if all_ok else 1
 
 
+def cmd_backup(store, args):
+    """Export the full database to one JSON backup file, locally
+    and (when S3 is configured) to the evidence bucket under
+    backups/, counted against the evidence budget. Best effort: a
+    storage problem is reported, never raised, so this step can
+    never fail a nightly run."""
+    from .backup import run_backup
+    try:
+        result = run_backup(store)
+    except Exception as exc:
+        print(f"Backup failed: {type(exc).__name__}: {exc}")
+        return 0
+    outcome = {
+        "uploaded": "uploaded to the evidence bucket",
+        "stopped": ("kept locally only, the monthly evidence budget "
+                    "is reached"),
+        "local": "kept locally (evidence bucket not configured)",
+        "failed": "kept locally, the bucket upload failed",
+    }.get(result["upload"], result["upload"])
+    print(f"Backup written: {result['file']} ({result['bytes']} bytes), "
+          f"{outcome}.")
+    return 0
+
+
+def cmd_restore(store, args):
+    """Load a backup file into this database. Refuses a non empty
+    database unless --force is given, because restore replaces the
+    current contents."""
+    from .backup import run_restore
+    try:
+        counts = run_restore(store, args.file, force=args.force)
+    except ValueError as exc:
+        print(f"Restore refused: {exc}")
+        return 1
+    total = sum(counts.values())
+    print(f"Restored {total} row(s) from {args.file}: "
+          + ", ".join(f"{table} {n}" for table, n in counts.items() if n))
+    return 0
+
+
 def cmd_list_runs(store, args):
     for run in store.list_runs(limit=args.limit):
         print(json.dumps(run))
@@ -195,6 +237,10 @@ def main(argv=None):
     p_runs.add_argument("--limit", type=int, default=20)
     sub.add_parser("summary")
     sub.add_parser("storage-check")
+    sub.add_parser("backup")
+    p_restore = sub.add_parser("restore")
+    p_restore.add_argument("file")
+    p_restore.add_argument("--force", action="store_true")
     args = parser.parse_args(argv)
     store = get_store()
     handlers = {
@@ -208,6 +254,8 @@ def main(argv=None):
         "list-runs": cmd_list_runs,
         "summary": cmd_summary,
         "storage-check": cmd_storage_check,
+        "backup": cmd_backup,
+        "restore": cmd_restore,
         "evals": cmd_evals,
         "serve-fixtures": cmd_serve_fixtures,
     }
