@@ -817,17 +817,17 @@ def _auth_card(title, inner, message="", error="", public=True):
 
 @app.get("/privacy", response_class=HTMLResponse)
 def privacy_page():
-    body = """<section class="card"><h2>What we store</h2>
+    body = """<section class="card legal"><h2>What we store</h2>
 <p>Your account email, a salted hash of your password (never the password
 itself), the websites and journeys you add, run results, failure reports with
 screenshots, and your notification settings. Test account credentials you
 save for your own sites are stored encrypted and are only decrypted in
 memory while a journey runs.</p></section>
-<section class="card"><h2>What we do with it</h2>
+<section class="card legal"><h2>What we do with it</h2>
 <p>Your data is used only to run your checks and send your alerts and
 summaries. It is never sold, and one account can never see another
 account's sites, runs, or reports.</p></section>
-<section class="card"><h2>Your controls</h2>
+<section class="card legal"><h2>Your controls</h2>
 <p>From your account page you can export everything we hold for you as
 JSON, and delete your account and all of its data at any time. Deletion is
 immediate and cannot be undone. Questions: contact the operator of this
@@ -838,18 +838,18 @@ deployment.</p></section>"""
 
 @app.get("/terms", response_class=HTMLResponse)
 def terms_page():
-    body = """<section class="card"><h2>What the service does</h2>
+    body = """<section class="card legal"><h2>What the service does</h2>
 <p>Website Watchdog runs automated journeys against websites you add, on a
 schedule, and reports what passed and what failed. It only reports. It
 never fixes, deploys, deletes, or pays, and it never completes a real
 payment.</p></section>
-<section class="card"><h2>Your responsibilities</h2>
+<section class="card legal"><h2>Your responsibilities</h2>
 <p>You may only add websites you own or have written permission to test,
 and you confirm that when you add a site. Deep journeys stop at CAPTCHA and
 at codes sent to a real phone unless you set up the test access package for
 your own site. Do not use the service to probe, load test, or interfere
 with anyone else's website.</p></section>
-<section class="card"><h2>Limits</h2>
+<section class="card legal"><h2>Limits</h2>
 <p>Accounts have rate limits and daily run caps, and diagnosis calls are
 capped per account per month. The service is provided as is, without a
 guarantee that every failure will be caught.</p></section>"""
