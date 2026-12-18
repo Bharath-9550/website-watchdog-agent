@@ -1061,13 +1061,15 @@ def new_site_form(request: Request, error: str = ""):
     err = f"<div class='error'>{html.escape(error)}</div>" if error else ""
     inner = f"""{err}
 <form method="post" action="/sites/new">
-<section class="card"><h2>Site</h2>
+<section class="card"><h2><span class="step-chip">1</span>Your site</h2>
+<p class="guide">Start with the basics. The name is only for your dashboard; the base URL is the front door the Watchdog visits first.</p>
 <label class="field">Name <input name="name" required></label>
 <label class="field">Base URL <input name="base_url" required placeholder="https://example.com"></label>
 <label class="field check"><input type="checkbox" name="permission" value="yes" required>
 <span>I own this website, or I have written permission from its owner to run
 automated journeys against it.</span></label></section>
-<section class="card"><h2>Test access package (optional)</h2>
+<section class="card"><h2><span class="step-chip">2</span>Test access package (optional)</h2>
+<p class="guide">Only needed for journeys that sign in. If your site has a CAPTCHA or sends codes to a phone, a test door lets the Watchdog through without weakening security for real visitors. Skip this section if your journeys do not sign in.</p>
 <label class="field">Test door
 <select name="test_door">{door_options}</select></label>
 <label class="field">Staging URL (when the test door is a staging URL)
@@ -1080,7 +1082,8 @@ automated journeys against it.</span></label></section>
 env:WATCHDOG_SITE_USER and env:WATCHDOG_SITE_PASS in your journeys.
 If this deployment has no encryption key configured, saving credentials is
 refused rather than stored in plain text.</p></section>
-<section class="card"><h2>Journey template</h2>
+<section class="card"><h2><span class="step-chip">3</span>Choose a journey template</h2>
+<p class="guide">Pick the journey closest to what a customer does. Fill only the fields that template needs; each label says which template the field belongs to.</p>
 <label class="field">Template <select name="template">{template_options}</select></label>
 <label class="field">Sign in page path (sign in template) <input name="login_path" value="/login"></label>
 <label class="field">Username field selector <input name="username_selector" placeholder="#email"></label>
@@ -1094,7 +1097,8 @@ refused rather than stored in plain text.</p></section>
 <input name="submit_selector" placeholder="button[type=submit]"></label>
 <label class="field">Success text to check for <input name="success_text"></label>
 </section>
-<section class="card"><h2>Or write custom steps</h2>
+<section class="card"><h2><span class="step-chip">4</span>Or write custom steps</h2>
+<p class="guide">Prefer exact control? Write your own steps instead. When this box has steps, it is used instead of the template above.</p>
 <p class="meta">One step per line: goto | url, click | selector,
 type | selector | value, assert_text | text. When this box has steps, it is
 used instead of the template. Reference the test account as
@@ -1102,7 +1106,7 @@ env:WATCHDOG_SITE_USER and env:WATCHDOG_SITE_PASS.</p>
 <label class="field">Custom steps
 <textarea name="custom_steps" placeholder="goto | /login&#10;type | #email | env:WATCHDOG_SITE_USER&#10;click | #go&#10;assert_text | Welcome"></textarea></label>
 <label class="field">Journey name <input name="journey_name" value="Custom journey"></label>
-<button type="submit">Add site and journey</button></section>
+<div class="form-actions"><button type="submit">Add site and journey</button></div></section>
 </form>"""
     return page("Add a site", inner, active="", user=user,
                 subtitle="Add a website you own or have permission to test.")
