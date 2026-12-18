@@ -20,19 +20,20 @@ This module is the presentation layer. Journey logic, the checker engine,
 and storage live in the other watchdog modules and are not changed here.
 """
 import html
+import json
 import os
 import threading
-from datetime import datetime
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 from fastapi import FastAPI, Form, HTTPException, Request
 from fastapi.responses import (FileResponse, HTMLResponse, JSONResponse,
                                PlainTextResponse, RedirectResponse, Response)
 
-from . import auth, crypto, notify, onboarding, security, storage
+from . import auth, billing, crypto, notify, onboarding, plans, security, storage
 from .db import Store
 from .runner import DATA_DIR, DRAFTS_DIR, SCREENSHOTS_DIR, morning_summary, run_site_check
-from .seeding import seed_all
+from .seeding import SELF_MONITOR_NAME, seed_all, seed_self_monitor
 
 DB_PATH = DATA_DIR / "watchdog.db"
 app = FastAPI(title="Website Watchdog")
@@ -343,6 +344,7 @@ PUBLIC_NAV_ITEMS = [
     ("/", "Home"),
     ("/signin", "Sign in"),
     ("/signup", "Sign up"),
+    ("/status", "Status"),
     ("/privacy", "Privacy"),
     ("/terms", "Terms"),
 ]
@@ -351,7 +353,7 @@ PUBLIC_NAV_ITEMS = [
 def page(title, body, active="/", subtitle="", user=None, public=False):
     items = PUBLIC_NAV_ITEMS if public else NAV_ITEMS
     if user and not public:
-        items = NAV_ITEMS + [("/account", "Account")]
+        items = NAV_ITEMS + [("/account", "Account"), ("/billing", "Billing")]
     nav = "".join(
         f"<a href='{href}'{' class=active' if href == active else ''}>{label}</a>"
         for href, label in items)
@@ -439,6 +441,61 @@ def base_url_of(request):
     return str(request.base_url).rstrip("/")
 
 
+def public_base_url(request=None):
+    """The public base URL for links that leave the app (email
+    verification and reset links, Stripe return URLs): the
+    WATCHDOG_BASE_URL setting when the operator configured one
+    (custom domain), else the URL this request arrived on, else
+    the billing module's default."""
+    configured = os.environ.get("WATCHDOG_BASE_URL", "").strip().rstrip("/")
+    if configured:
+        return configured
+    if request is not None:
+        return base_url_of(request)
+    return billing.base_url()
+
+
+def support_contact_line():
+    """The support contact line for public pages, or an empty
+    string when WATCHDOG_SUPPORT_EMAIL is unset: no contact line
+    at all rather than a made up address."""
+    email = billing.support_email()
+    if not email:
+        return ""
+    return (f"<p class='meta'>Contact: <a href='mailto:{html.escape(email)}'>"
+            f"{html.escape(email)}</a></p>")
+
+
+def max_sites_for(user):
+    """The site cap for this user: the plan cap for Pro, the
+    deployment's configured cap for Free."""
+    if plans.plan_key(user) == plans.PRO:
+        return plans.limits(user)["max_sites"]
+    return MAX_SITES_PER_USER
+
+
+def manual_runs_for(user):
+    """The manual runs per day cap for this user, same split as
+    max_sites_for."""
+    if plans.plan_key(user) == plans.PRO:
+        return plans.limits(user)["manual_runs_per_day"]
+    return MANUAL_RUNS_PER_DAY
+
+
+def billable_site_count(store, user_id):
+    """Sites counting against the plan cap. The seeded self
+    monitoring site (the Watchdog watching its own public URL) is
+    a system site, not a customer site, so it never eats a slot."""
+    base = billing.base_url()
+    count = 0
+    for site in store.list_sites(user_id):
+        if (site["name"] == SELF_MONITOR_NAME
+                and str(site["base_url"]).rstrip("/") == base):
+            continue
+        count += 1
+    return count
+
+
 def signin_redirect():
     return RedirectResponse("/signin", status_code=303)
 
@@ -448,6 +505,7 @@ def seed():
     store = get_store()
     owner = auth.ensure_owner(store)
     seed_all(store, user_id=owner["id"])
+    seed_self_monitor(store, owner["id"], billing.base_url())
 
 
 def landing_page():
@@ -495,7 +553,8 @@ it never completes a real payment. It stops at CAPTCHA and at codes sent to a
 real phone, unless you set up the test access package for your own site: your
 permission, a test account, and a test door such as a staging URL or test
 keys. You may only watch sites you own or have written permission to test.</p>
-<p class="meta"><a href="/privacy">Privacy</a> | <a href="/terms">Terms</a></p></section>"""
+<p class="meta"><a href="/privacy">Privacy</a> | <a href="/terms">Terms</a> | <a href="/status">Status</a></p></section>"""
+    body += support_contact_line()
     return page("Website Watchdog", body, active="/", public=True,
                 subtitle="Nightly checks for live websites, with a plain "
                          "language report every morning.")
@@ -615,9 +674,10 @@ def add_site(request: Request, name: str = Form(...), base_url: str = Form(...),
     if not ok:
         raise HTTPException(status_code=400, detail=f"URL rejected: {error}")
     store = get_store()
-    if store.count_sites(user["id"]) >= MAX_SITES_PER_USER:
+    cap = max_sites_for(user)
+    if billable_site_count(store, user["id"]) >= cap:
         raise HTTPException(status_code=429,
-                            detail=f"site limit reached ({MAX_SITES_PER_USER} per account)")
+                            detail=f"site limit reached ({cap} per account)")
     site_id = store.add_site(name, base_url, owner_note, user_id=user["id"])
     return {"id": site_id}
 
@@ -631,11 +691,11 @@ def trigger_run(request: Request, site_id: int = Form(...), journey_id: int = Fo
     site = store.get_site(site_id, user_id=user["id"])
     if not site:
         raise HTTPException(status_code=404, detail="site not found")
-    from datetime import datetime, timezone
     day_start = datetime.now(timezone.utc).strftime("%Y-%m-%dT00:00:00+00:00")
-    if store.count_runs_since(user["id"], day_start) >= MANUAL_RUNS_PER_DAY:
+    run_cap = manual_runs_for(user)
+    if store.count_runs_since(user["id"], day_start) >= run_cap:
         raise HTTPException(status_code=429,
-                            detail=f"daily run limit reached ({MANUAL_RUNS_PER_DAY})")
+                            detail=f"daily run limit reached ({run_cap})")
     if DEPLOYED_MODE:
         run_id = store.queue_run(site_id, journey_id)
         return {"status": "queued", "run_id": run_id, "site_id": site_id,
@@ -832,6 +892,7 @@ account's sites, runs, or reports.</p></section>
 JSON, and delete your account and all of its data at any time. Deletion is
 immediate and cannot be undone. Questions: contact the operator of this
 deployment.</p></section>"""
+    body += support_contact_line()
     return page("Privacy", body, active="/privacy", public=True,
                 subtitle="Starter privacy policy for the Watchdog service.")
 
@@ -853,8 +914,214 @@ with anyone else's website.</p></section>
 <p>Accounts have rate limits and daily run caps, and diagnosis calls are
 capped per account per month. The service is provided as is, without a
 guarantee that every failure will be caught.</p></section>"""
+    body += support_contact_line()
     return page("Terms", body, active="/terms", public=True,
                 subtitle="Starter terms for the Watchdog service.")
+
+
+@app.get("/status", response_class=HTMLResponse)
+def status_page():
+    """Public status page (Phase 3). Aggregate numbers only: no
+    user emails, no customer site URLs, no per user data. The state
+    comes from the most recent completed run across the whole
+    system, and the counts cover the last 24 hours."""
+    state, state_cls = "Operational", "pass"
+    latest_when = "No runs yet"
+    passed = failed = 0
+    db_ok = True
+    try:
+        store = get_store()
+        runs = store.list_runs(limit=100000)
+    except Exception:
+        db_ok = False
+        runs = []
+    if not db_ok:
+        state, state_cls = "Down", "fail"
+    else:
+        finished = [r for r in runs if r["status"] in ("pass", "fail")]
+        if finished:
+            latest = finished[0]
+            latest_when = fmt_dt(latest["started_at"])
+            if latest["status"] == "fail":
+                state, state_cls = "Degraded", "running"
+        cutoff = (datetime.now(timezone.utc)
+                  - timedelta(hours=24)).isoformat(timespec="seconds")
+        recent = [r for r in finished if str(r["started_at"]) >= cutoff]
+        passed = sum(1 for r in recent if r["status"] == "pass")
+        failed = sum(1 for r in recent if r["status"] == "fail")
+    body = (f"<section class='card'><h2>Website Watchdog service status</h2>"
+            f"<p><span class='pill {state_cls}'>{state}</span></p>"
+            f"<p class='meta'>Latest completed run: {html.escape(latest_when)}</p>"
+            f"<p>In the last 24 hours, across every watched site: "
+            f"{passed} journeys passed, {failed} journeys failed.</p>"
+            "<p class='meta'>Operational means the most recent completed "
+            "run passed. Degraded means the latest run had failures (a "
+            "watched site may be broken; the Watchdog itself is working). "
+            "Down means the service cannot read its own database.</p>"
+            "</section>")
+    body += support_contact_line()
+    return page("Status", body, active="/status", public=True,
+                subtitle="Is the Watchdog itself up, in aggregate.")
+
+
+# ---- Phase 3: plans and billing ----
+
+def _plan_rows(user):
+    free = plans.limits({"plan": "free"})
+    pro = plans.limits({"plan": "pro"})
+    rows = [
+        ("Sites per account", free["max_sites"], pro["max_sites"]),
+        ("Manual runs per day", free["manual_runs_per_day"],
+         pro["manual_runs_per_day"]),
+        ("Scheduled runs per day", free["daily_run_cap"], pro["daily_run_cap"]),
+    ]
+    current = plans.plan_key(user)
+    body_rows = ""
+    for label, free_value, pro_value in rows:
+        body_rows += (f"<tr><td>{label}</td><td>{free_value}</td>"
+                      f"<td>{pro_value}</td></tr>")
+    return (f"<div class='table-wrap'><table><tr><th>Included</th>"
+            f"<th>Free{' (your plan)' if current == 'free' else ''}</th>"
+            f"<th>Pro{' (your plan)' if current == 'pro' else ''}</th></tr>"
+            f"{body_rows}</table></div>")
+
+
+@app.get("/billing", response_class=HTMLResponse)
+def billing_page(request: Request, msg: str = "", error: str = ""):
+    user = current_user(request)
+    if not user:
+        return signin_redirect()
+    note = f"<div class='notice'>{html.escape(msg)}</div>" if msg else ""
+    err = f"<div class='error'>{html.escape(error)}</div>" if error else ""
+    current = plans.plan_key(user)
+    configured = billing.billing_configured()
+    if not configured:
+        action = ("<div class='notice'>Billing is not switched on yet on "
+                  "this deployment. The plans below are for information; "
+                  "checkout opens once the operator connects Stripe. "
+                  "Nothing can be charged until then.</div>")
+    elif current == plans.PRO:
+        if user.get("stripe_customer_id"):
+            action = ("<p>You are on the Pro plan.</p>"
+                      "<form method='post' action='/billing/portal'>"
+                      "<button type='submit'>Manage billing</button></form>"
+                      "<p class='meta'>Manage opens the Stripe billing "
+                      "portal, where you can update your card or cancel.</p>")
+        else:
+            action = ("<p>You are on the Pro plan.</p>"
+                      "<p class='meta'>No Stripe customer is linked to this "
+                      "account yet, so there is no billing portal to open.</p>")
+    else:
+        action = ("<form method='post' action='/billing/checkout'>"
+                  "<button type='submit'>Upgrade to Pro</button></form>"
+                  "<p class='meta'>Checkout runs on Stripe's own pages. "
+                  "The Watchdog never sees your card number.</p>")
+    inner = (f"{note}{err}"
+             f"<section class='card'><h2>Your plan: "
+             f"{plans.plan_label(current)}</h2>{_plan_rows(user)}{action}"
+             "</section>"
+             "<section class='card'><h2>If a subscription ends</h2>"
+             "<p>The account returns to the Free plan. Nothing is deleted: "
+             "sites beyond the Free limit stay in place with their history, "
+             "new sites cannot be added until the count is under the Free "
+             "limit again, and nightly runs cover your sites in their "
+             "existing order until the Free daily run cap is reached.</p>"
+             "</section>")
+    return page("Billing", inner, active="/billing", user=user,
+                subtitle="Your plan, its limits, and how to change it.")
+
+
+@app.post("/billing/checkout")
+def billing_checkout(request: Request):
+    user = current_user(request)
+    if not user:
+        return signin_redirect()
+    if not billing.billing_configured():
+        return RedirectResponse(
+            "/billing?error=Billing is not switched on yet on this deployment.",
+            status_code=303)
+    if plans.plan_key(user) == plans.PRO:
+        return RedirectResponse("/billing?msg=You are already on the Pro plan.",
+                                status_code=303)
+    base = public_base_url(request)
+    try:
+        session = billing.create_checkout_session(
+            user, f"{base}/billing/success", f"{base}/billing/cancel")
+    except billing.BillingError as exc:
+        return RedirectResponse(f"/billing?error={html.escape(str(exc))}",
+                                status_code=303)
+    return RedirectResponse(session["url"], status_code=303)
+
+
+@app.post("/billing/portal")
+def billing_portal(request: Request):
+    user = current_user(request)
+    if not user:
+        return signin_redirect()
+    if not billing.billing_configured() or not user.get("stripe_customer_id"):
+        return RedirectResponse(
+            "/billing?error=There is no Stripe billing account to manage yet.",
+            status_code=303)
+    base = public_base_url(request)
+    try:
+        session = billing.create_portal_session(
+            user["stripe_customer_id"], f"{base}/billing")
+    except billing.BillingError as exc:
+        return RedirectResponse(f"/billing?error={html.escape(str(exc))}",
+                                status_code=303)
+    return RedirectResponse(session["url"], status_code=303)
+
+
+@app.get("/billing/success", response_class=HTMLResponse)
+def billing_success(request: Request):
+    user = current_user(request)
+    if not user:
+        return signin_redirect()
+    inner = ("<section class='card'><h2>Checkout complete</h2>"
+             "<p>Thank you. Your plan updates as soon as Stripe confirms "
+             "the subscription, which is normally a few seconds. If the "
+             "billing page still shows Free after a minute, the "
+             "confirmation is still on its way.</p>"
+             "<div class='cta-row'><a class='cta' href='/billing'>"
+             "Back to billing</a></div></section>")
+    return page("Checkout complete", inner, active="/billing", user=user)
+
+
+@app.get("/billing/cancel", response_class=HTMLResponse)
+def billing_cancel(request: Request):
+    user = current_user(request)
+    if not user:
+        return signin_redirect()
+    inner = ("<section class='card'><h2>Checkout cancelled</h2>"
+             "<p>No charge was made, and your plan is unchanged.</p>"
+             "<div class='cta-row'><a class='cta' href='/billing'>"
+             "Back to billing</a></div></section>")
+    return page("Checkout cancelled", inner, active="/billing", user=user)
+
+
+@app.post("/billing/webhook")
+async def stripe_webhook(request: Request):
+    """Stripe calls this route, so it cannot require sign in. It
+    acts only on events that verify against STRIPE_WEBHOOK_SECRET
+    when one is set, and it only ever changes plan fields: a
+    billing event cannot touch journey data, and a webhook problem
+    cannot fail a run."""
+    payload = await request.body()
+    if not billing.billing_configured():
+        return JSONResponse({"error": "billing is not configured"},
+                            status_code=400)
+    secret = billing.webhook_secret()
+    if secret and not billing.verify_signature(
+            payload, request.headers.get("stripe-signature", ""), secret):
+        return JSONResponse({"error": "signature verification failed"},
+                            status_code=400)
+    try:
+        event = json.loads(payload.decode("utf-8") or "{}")
+    except Exception:
+        return JSONResponse({"error": "invalid payload"}, status_code=400)
+    outcome = billing.apply_event(get_store(), event)
+    print(f"[billing] webhook {event.get('type')}: {outcome}")
+    return JSONResponse({"received": True})
 
 
 @app.get("/signup", response_class=HTMLResponse)
@@ -893,8 +1160,11 @@ def signup_submit(request: Request, email: str = Form(...),
                                 timezone=timezone.strip() or "UTC",
                                 run_hour=max(0, min(23, run_hour)))
     user = store.get_user(user_id)
+    # Every new account also watches the Watchdog itself, so the
+    # product monitors its own uptime from day one (Phase 3).
+    seed_self_monitor(store, user_id, billing.base_url())
     _raw, link = auth.issue_link_token(store, user, "verify",
-                                       base_url=base_url_of(request))
+                                       base_url=public_base_url(request))
     if notify.email_mode() == "draft":
         inner = (f"<p>Your account is created. Email is in draft mode on this "
                  f"deployment, so instead of mailing the verification link, "
@@ -943,7 +1213,7 @@ def signin_submit(request: Request, email: str = Form(...),
                           error="Email or password is wrong.")
     if not user["verified"]:
         _raw, link = auth.issue_link_token(store, user, "verify",
-                                           base_url=base_url_of(request))
+                                           base_url=public_base_url(request))
         if notify.email_mode() == "draft":
             inner = (f"<p>Your email is not verified yet. Draft mode link:</p>"
                      f"<p><a href='{link}'>{html.escape(link)}</a></p>")
@@ -984,7 +1254,7 @@ def forgot_submit(request: Request, email: str = Form(...)):
              "way. It expires in 2 hours.</p>")
     if user:
         _raw, link = auth.issue_link_token(store, user, "reset",
-                                           base_url=base_url_of(request))
+                                           base_url=public_base_url(request))
         if notify.email_mode() == "draft":
             inner += (f"<p>Draft mode link: <a href='{link}'>"
                       f"{html.escape(link)}</a></p>")
@@ -1143,8 +1413,10 @@ def new_site_submit(request: Request, name: str = Form(...),
         ok, error = security.validate_public_url(staging_url)
         if not ok:
             return fail(f"Staging URL rejected: {error}")
-    if store.count_sites(user["id"]) >= MAX_SITES_PER_USER:
-        return fail(f"Site limit reached ({MAX_SITES_PER_USER} per account).")
+    cap = max_sites_for(user)
+    if billable_site_count(store, user["id"]) >= cap:
+        return fail(f"Site limit reached ({cap} per account on the "
+                    f"{plans.plan_label(plans.plan_key(user))} plan).")
     ciphertext = ""
     if test_username.strip() or test_password.strip():
         if not crypto.credentials_available():

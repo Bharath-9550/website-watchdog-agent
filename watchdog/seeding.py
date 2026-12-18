@@ -41,6 +41,32 @@ def _ensure_site(store, name, url, note, journeys, user_id=None):
     return site_id, created, added
 
 
+SELF_MONITOR_NAME = "Website Watchdog (this service)"
+SELF_MONITOR_JOURNEY = {"name": "Load check", "steps": [], "config": {},
+                        "test_account_ref": ""}
+
+
+def seed_self_monitor(store, user_id, base_url):
+    """Seed the Watchdog's own public site for one user, so the
+    product watches itself (Phase 3). The journey is the basic load
+    check: the page loads and renders, nothing deeper. Idempotent:
+    a user who already has a site at this base URL is left alone,
+    so reruns and repeat signups never duplicate it. Returns
+    (site_id, created)."""
+    if not base_url:
+        return None, False
+    base_url = base_url.rstrip("/")
+    existing = store.find_site_by_url(base_url, user_id=user_id)
+    if existing:
+        return existing["id"], False
+    site_id = store.add_site(
+        SELF_MONITOR_NAME, base_url,
+        "The Watchdog service itself, watched by its own nightly run",
+        user_id=user_id, permission_confirmed=1)
+    _ensure_journey(store, site_id, SELF_MONITOR_JOURNEY)
+    return site_id, True
+
+
 def seed_sevayu(store, user_id=None):
     return _ensure_site(store, "Sevayu patient app", SEVAYU_URL,
                         "Public keyless demo, fictional patients only",
