@@ -51,6 +51,13 @@ DEPLOYED_MODE = RUN_MODE == "queued"
 def health():
     return JSONResponse({"status": "ok"})
 
+
+@app.get("/assets/dashboard.jpg")
+def landing_dashboard_image():
+    """The real dashboard screenshot shown on the public landing page."""
+    path = Path(__file__).parent / "assets" / "dashboard.jpg"
+    return FileResponse(path, media_type="image/jpeg")
+
 STYLE = """
 <style>
   :root {
@@ -183,6 +190,7 @@ STYLE = """
   .doc {
     background: #fff; border: 1px solid var(--line); border-radius: var(--radius);
     padding: 24px 26px; box-shadow: 0 1px 3px rgba(12, 36, 52, 0.06);
+    max-width: 880px;
   }
   .doc pre {
     margin: 0; white-space: pre-wrap; word-break: break-word;
@@ -203,8 +211,14 @@ STYLE = """
     font-size: 14px; font-family: inherit; background: #fff; color: var(--ink);
   }
   textarea { width: 100%; min-height: 90px; }
-  .field { display: flex; flex-direction: column; gap: 4px; font-size: 13px;
-    color: var(--muted); margin-bottom: 12px; }
+  .field { display: flex; flex-direction: column; gap: 4px; font-size: 13.5px;
+    color: var(--ink); font-weight: 600; margin-bottom: 14px; }
+  .field input, .field select, .field textarea { font-weight: 400; }
+  .field.check { font-weight: 400; }
+  input:focus, select:focus, textarea:focus {
+    outline: 2px solid var(--teal); outline-offset: 0; border-color: var(--teal);
+  }
+  button { min-height: 38px; }
   .field input, .field select { margin-right: 0; width: 100%; }
   .field.check { flex-direction: row; align-items: flex-start; gap: 8px;
     font-size: 14px; color: var(--ink); }
@@ -229,6 +243,71 @@ STYLE = """
   .danger button { background: var(--red); }
   .signout-form { margin-top: 10px; }
   .signout-form button { background: var(--navy-2); }
+  .card.danger h2 { color: var(--red); }
+  .card.legal { max-width: 780px; }
+  .card.legal p { line-height: 1.65; }
+
+  .auth-card { padding: 26px 28px; }
+  .auth-card form button {
+    width: 100%; padding: 11px 14px; font-size: 15px; margin-top: 2px;
+  }
+
+  .hero {
+    background: linear-gradient(135deg, var(--navy) 0%, var(--navy-2) 100%);
+    border-radius: var(--radius); padding: 36px 38px; margin-bottom: 20px;
+    color: #dbe7ec; box-shadow: 0 2px 10px rgba(12, 36, 52, 0.20);
+  }
+  .hero .eyebrow {
+    font-size: 12.5px; letter-spacing: 0.08em; text-transform: uppercase;
+    color: #2dd4bf; font-weight: 700; margin: 0 0 10px 0;
+  }
+  .hero h2 { font-size: 31px; line-height: 1.2; color: #ffffff; margin: 0 0 12px 0; }
+  .hero p { max-width: 62ch; margin: 0 0 10px 0; font-size: 16px; }
+  .hero .fine { font-size: 13.5px; color: #9db8c4; margin-bottom: 0; }
+  .hero .cta { padding: 12px 24px; font-size: 16px; }
+  .hero .cta.ghost {
+    background: transparent; color: #ffffff; border-color: #9db8c4;
+  }
+  .hero .cta.ghost:hover { border-color: #ffffff; }
+
+  .shot { margin: 0 0 20px 0; }
+  .shot img {
+    width: 100%; display: block; border: 1px solid var(--line);
+    border-radius: var(--radius); box-shadow: 0 2px 10px rgba(12, 36, 52, 0.12);
+  }
+  .shot figcaption { color: var(--muted); font-size: 13.5px; margin-top: 8px; }
+
+  .steps { display: grid; grid-template-columns: repeat(3, 1fr); gap: 14px; }
+  .step { background: var(--teal-soft); border-radius: 10px; padding: 16px 18px; }
+  .step h3 { margin: 10px 0 6px 0; font-size: 16px; color: var(--navy); }
+  .step p { margin: 0; font-size: 14px; }
+  .step-num {
+    display: inline-flex; align-items: center; justify-content: center;
+    width: 26px; height: 26px; border-radius: 50%; background: var(--teal);
+    color: #ffffff; font-size: 14px; font-weight: 700;
+  }
+
+  .report-list { list-style: none; margin: 10px 0 4px 0; padding: 0; }
+  .report-list li {
+    padding: 8px 0 8px 28px; position: relative;
+    border-bottom: 1px solid var(--line); font-size: 15px;
+  }
+  .report-list li:last-child { border-bottom: none; }
+  .report-list li::before {
+    content: "\2713"; position: absolute; left: 2px;
+    color: var(--teal); font-weight: 700;
+  }
+
+  .step-chip {
+    display: inline-flex; align-items: center; justify-content: center;
+    width: 26px; height: 26px; border-radius: 50%; background: var(--teal);
+    color: #ffffff; font-size: 14px; font-weight: 700; margin-right: 9px;
+    vertical-align: 2px;
+  }
+  .guide { color: var(--muted); font-size: 14px; margin: 2px 0 14px 0; max-width: 68ch; }
+  .form-actions { margin-top: 4px; }
+  .form-actions button { padding: 12px 22px; font-size: 15px; }
+
 
   @media (max-width: 860px) {
     .layout { flex-direction: column; }
@@ -242,6 +321,11 @@ STYLE = """
     .side-foot { display: none; }
     .main { padding: 20px 16px 36px 16px; }
     .page-head h1 { font-size: 23px; }
+    .steps { grid-template-columns: 1fr; }
+    .hero { padding: 24px 20px; }
+    .hero h2 { font-size: 25px; }
+    .side-nav a { padding: 9px 12px; }
+    .auth-card { padding: 20px 18px; }
   }
 </style>
 """
@@ -367,17 +451,44 @@ def seed():
 
 
 def landing_page():
-    body = """<section class="card"><h2>Your website, checked every night like a real customer</h2>
-<p>Website Watchdog visits your live website on a schedule, runs the journeys
-that matter, signing in, submitting a form, booking or checking out in test
-mode, and in the morning tells you in plain language what worked and what
-broke, with screenshots and a written diagnosis for every failure.</p>
+    body = """<section class="hero">
+<p class="eyebrow">For clinics, shops, and solo founders</p>
+<h2>Your website, checked every night like a real customer</h2>
+<p>You do not need a developer to find out your website broke. Website
+Watchdog visits your site every night and walks through the journeys a
+customer takes: signing in, sending a form, booking or checking out in test
+mode. In the morning you get a short report in plain English: what worked,
+what broke, and what it most likely means.</p>
 <div class="cta-row"><a class="cta" href="/signup">Create a free account</a>
-<a class="cta ghost" href="/signin">Sign in</a></div></section>
+<a class="cta ghost" href="/signin">Sign in</a></div>
+<p class="fine">No code to install. You only need your website address.</p>
+</section>
+<figure class="shot"><img src="/assets/dashboard.jpg"
+alt="The Website Watchdog dashboard, showing watched sites, journeys, and latest results">
+<figcaption>The Watchdog dashboard: every site you watch, its journeys, and
+the latest result for each one, at a glance.</figcaption></figure>
 <section class="card"><h2>How it works</h2>
-<p>1. Sign up and add your website. 2. Pick a journey template or write simple
-steps. 3. The Watchdog runs it nightly in your timezone and emails you an
-alert when something breaks, plus a short morning summary.</p></section>
+<div class="steps">
+<div class="step"><span class="step-num">1</span><h3>Add your website</h3>
+<p>Sign up, paste your website address, and confirm it is yours to test.
+That is the whole setup for a basic nightly check.</p></div>
+<div class="step"><span class="step-num">2</span><h3>Pick what to test</h3>
+<p>Choose a ready made journey, like a sign in or a contact form, or write
+simple steps in plain words. For sign in journeys you can save a test
+account, stored encrypted.</p></div>
+<div class="step"><span class="step-num">3</span><h3>Read the morning report</h3>
+<p>Each night the Watchdog runs your journeys in your timezone. If
+something breaks you get an alert, and every morning a short summary says
+what passed and what failed.</p></div>
+</div></section>
+<section class="card"><h2>What a failure report includes</h2>
+<ul class="report-list">
+<li>A screenshot of the page at the moment it failed</li>
+<li>The exact steps taken, and the step where it stopped</li>
+<li>A written diagnosis in plain language, with a severity rating</li>
+<li>The browser errors and failed requests, ready to hand to whoever fixes it</li>
+<li>A clear note when the same failure keeps coming back</li>
+</ul></section>
 <section class="card"><h2>Honest limits</h2>
 <p>The Watchdog only reports. It never fixes, deploys, deletes, or pays, and
 it never completes a real payment. It stops at CAPTCHA and at codes sent to a
