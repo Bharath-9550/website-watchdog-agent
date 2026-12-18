@@ -161,3 +161,93 @@ more; there is no in app control for it, by design.
 3. Seeded demo data: the dashboard seeds the Sevayu and Mini Yuga
    fixture sites on first boot, same as locally. That is expected for
    this single tenant phase.
+
+## Phase 3: billing, backups, custom domain
+
+### Stripe setup (test mode first)
+
+Billing is off until all three Stripe values are set. With them
+unset, the billing page shows a not configured state and nothing
+can be charged, so it is safe to deploy Phase 3 before doing any
+of this.
+
+1. In the Stripe dashboard (dashboard.stripe.com), leave test mode
+   ON for the first pass. Create a Product named Website Watchdog
+   Pro with a recurring monthly Price. Copy the price id (it starts
+   with price_).
+2. Under Developers, API keys, copy the test secret key (it starts
+   with sk_test_). Never paste it into a file or chat.
+3. Under Developers, Webhooks, add an endpoint:
+   URL: https://website-watchdog.onrender.com/billing/webhook
+   (use your custom domain instead once one is set, and update
+   WATCHDOG_BASE_URL to match).
+   Events: checkout.session.completed,
+   customer.subscription.deleted, customer.subscription.updated.
+   Copy the signing secret it shows (it starts with whsec_).
+4. In Render, on the website-watchdog service, Environment tab,
+   set: STRIPE_SECRET_KEY (the test secret key),
+   STRIPE_PRICE_ID_PRO (the price id), STRIPE_WEBHOOK_SECRET (the
+   signing secret). Save; the service redeploys.
+5. Test: sign in, open Billing, Upgrade to Pro, and pay with the
+   Stripe test card 4242 4242 4242 4242 (any future expiry, any
+   CVC). Within seconds the billing page should show Pro. Cancel
+   from Manage billing and the account returns to Free after the
+   subscription deleted event arrives.
+6. Going live is an account step, not a code change: complete
+   Stripe's account verification (identity and bank details) in
+   the dashboard, switch to live mode, create the live product and
+   price, register the live webhook endpoint, and replace the
+   three Render values with the live key, live price id, and live
+   signing secret. Until verification is done, live charging is
+   blocked by Stripe itself.
+
+### Backups and restore
+
+The nightly workflow backs up the database after the journeys and
+evals (non blocking): one JSON file per night in the evidence
+bucket under backups/, counted against the evidence budget, plus
+a local copy on the worker that disappears with the runner. To
+back up by hand from any machine with the database and S3
+environment set:
+
+```bash
+python -m watchdog.cli backup
+```
+
+To restore: download the backup JSON from the bucket (Cloudflare
+dashboard, R2, watchdog-evidence bucket, backups folder), then
+point a fresh deployment or a local checkout at an EMPTY database
+and run:
+
+```bash
+python -m watchdog.cli restore backup-YYYYMMDD-HHMM.json
+```
+
+Restore refuses a database that already has users or sites. Only
+when you truly mean to replace the current contents, add --force;
+that deletes every existing row first. After a restore, sign in
+with the credentials from the backup era: sessions and passwords
+are part of the backup. Note the backup file contains password
+hashes, so treat it like a secret: keep it in the private bucket,
+never in the repo or a chat.
+
+### Custom domain on Render
+
+1. In Render, open the website-watchdog service, Settings, Custom
+   Domains, Add Custom Domain, and enter the domain (for example
+   watch.yourdomain.com).
+2. At your DNS provider, add the CNAME record Render shows (the
+   subdomain points at the onrender.com service address). Render
+   issues the HTTPS certificate automatically once DNS resolves.
+3. In Render, Environment tab, set WATCHDOG_BASE_URL to the full
+   new address (for example https://watch.yourdomain.com) and
+   redeploy. Email links, Stripe return URLs, and the self
+   monitoring seed use it from then on.
+4. Update the Stripe webhook endpoint URL to the new domain, or
+   add a second endpoint for it, so plan changes keep arriving.
+
+### Support email
+
+Set WATCHDOG_SUPPORT_EMAIL in Render to the address you want
+shown on the landing, privacy, terms, and status pages. Leave it
+unset to show no contact line at all.
