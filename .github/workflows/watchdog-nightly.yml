@@ -84,6 +84,17 @@ jobs:
           S3_SECRET_ACCESS_KEY: ""
         run: python -m watchdog.cli evals
 
+      - name: Back up the database (Phase 3)
+        if: always()
+        continue-on-error: true
+        # Deliberately NOT blanked like the eval step above: the
+        # backup reads the live database and uploads to the real
+        # evidence bucket under backups/, counted against the
+        # evidence budget. Best effort: the CLI reports storage
+        # problems without failing, and this step may never turn
+        # the workflow red.
+        run: python -m watchdog.cli backup
+
       - name: Upload reports and evidence
         if: always()
         uses: actions/upload-artifact@v4

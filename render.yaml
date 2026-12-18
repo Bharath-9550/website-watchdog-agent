@@ -24,6 +24,15 @@
 # calendar month in the database. Raising either value here (and in
 # the GitHub Actions secrets, so the worker agrees) is the owner's
 # explicit approval to spend more.
+# Phase 3 billing: STRIPE_SECRET_KEY, STRIPE_PRICE_ID_PRO, and
+# STRIPE_WEBHOOK_SECRET switch on Stripe checkout for the Pro plan.
+# Without them the billing page shows a not configured state and
+# nothing can be charged. Use test mode keys until the Stripe
+# account is verified for live charging. WATCHDOG_BASE_URL is the
+# public base URL (custom domain when one is added) used for email
+# links, Stripe return URLs, and the self monitoring seed.
+# WATCHDOG_SUPPORT_EMAIL, when set, is shown as the contact on the
+# public pages; when unset, no contact line appears.
 services:
   - type: web
     name: website-watchdog
@@ -57,6 +66,16 @@ services:
         value: "4294967296"
       - key: WATCHDOG_EVIDENCE_BUDGET_OPS
         value: "100000"
+      - key: STRIPE_SECRET_KEY
+        sync: false
+      - key: STRIPE_PRICE_ID_PRO
+        sync: false
+      - key: STRIPE_WEBHOOK_SECRET
+        sync: false
+      - key: WATCHDOG_BASE_URL
+        sync: false
+      - key: WATCHDOG_SUPPORT_EMAIL
+        sync: false
       - key: WATCHDOG_RUN_MODE
         value: queued
       - key: STORAGE_DIR
