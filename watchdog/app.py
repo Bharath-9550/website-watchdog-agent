@@ -1098,7 +1098,7 @@ refused rather than stored in plain text.</p></section>
 <label class="field">Success text to check for <input name="success_text"></label>
 </section>
 <section class="card"><h2><span class="step-chip">4</span>Or write custom steps</h2>
-<p class="guide">Prefer exact control? Write your own steps instead. When this box has steps, it is used instead of the template above.</p>
+<p class="guide">Prefer exact control? Write your own steps instead.</p>
 <p class="meta">One step per line: goto | url, click | selector,
 type | selector | value, assert_text | text. When this box has steps, it is
 used instead of the template. Reference the test account as
